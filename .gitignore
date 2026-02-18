@@ -1,0 +1,21 @@
+# Python bytecode/cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Test/cache artifacts
+.pytest_cache/
+.hypothesis/
+.coverage
+htmlcov/
+
+# Local editor/project state
+.vscode/
+.idea/
+
+# Local history/scratch
+.history/
+
+# OS
+.DS_Store
+Thumbs.db
