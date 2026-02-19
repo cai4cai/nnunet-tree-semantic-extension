@@ -40,7 +40,13 @@ class nnUNetTrainerWassersteinLoss(nnUNetTrainer):
                                    'smooth': 1e-5, 'do_bg': False, 'ddp': self.is_ddp}, {}, weight_ce=1, weight_dice=1,
                                   ignore_label=self.label_manager.ignore_label, dice_class=MemoryEfficientSoftDiceLoss)
 
-        dataset_config = load_json(os.path.join(os.environ['nnUNet_raw'], self.plans_manager.dataset_name, 'hierarchy.json'))
+        # Try to load hierarchy.json, fall back to base loss for inference-only mode
+        hierarchy_path = os.path.join(os.environ.get('nnUNet_raw', ''), self.plans_manager.dataset_name, 'hierarchy.json')
+        if not os.path.exists(hierarchy_path):
+            print(f"WARNING: hierarchy.json not found at {hierarchy_path}. Using base loss (inference-only mode).")
+            return self._build_base_loss_with_deep_supervision(base_loss)
+
+        dataset_config = load_json(hierarchy_path)
 
         hierarchy = Reader(dataset_config)
         class_name_index = hierarchy.generate_node_index()
@@ -77,6 +83,19 @@ class nnUNetTrainerWassersteinLoss(nnUNetTrainer):
             # now wrap the loss
             loss = DeepSupervisionWrapper(loss, weights)
         return loss
+
+    def _build_base_loss_with_deep_supervision(self, base_loss):
+        """Fallback when hierarchy.json is not available (inference-only mode)."""
+        if self.enable_deep_supervision:
+            deep_supervision_scales = self._get_deep_supervision_scales()
+            weights = np.array([1 / (2 ** i) for i in range(len(deep_supervision_scales))])
+            if self.is_ddp and not self._do_i_compile():
+                weights[-1] = 1e-6
+            else:
+                weights[-1] = 0
+            weights = weights / weights.sum()
+            return DeepSupervisionWrapper(base_loss, weights)
+        return base_loss
 
     def initalise_edge_weights(self, edge_list, root):
         edge_list = assign_weight_to_level(edge_list, 0.5, root=root, level=0)
