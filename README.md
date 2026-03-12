@@ -1,45 +1,105 @@
-# nnUNet Tree-Semantic Extension
+# Running Inference Without Docker
 
-## Build Docker image
-
-From this repository root:
+## 1. Create Virtual Environment
 
 ```bash
-docker build -t nnunet-tree-semantic .
+python3.11 -m venv nnunet_env
+source nnunet_env/bin/activate
 ```
 
-## Run container
-
-### Bash
+## 2. Install Dependencies
 
 ```bash
-docker run --rm -it --gpus all --shm-size=16g \
-  -v "xxx/nnunet-tree-semantic-extension":/workspace \
-  -v "xxx/data":/data \
-  -w /workspace \
-  nnunet-tree-semantic bash
+# PyTorch with CUDA (adjust for your CUDA version)
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124
+
+# nnUNet v2
+pip install git+https://github.com/MIC-DKFZ/nnUNet.git
 ```
 
-## Run with nnUNet
-
-Use this extension with nnUNet (https://github.com/MIC-DKFZ/nnUNet) and run training the normal nnUNet way.
-
-Example (in your container):
+## 3. Copy Extension Files into nnUNet
 
 ```bash
-nnUNetv2_train 3062 3d_fullres 0 -tr nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring
+# Find nnUNet installation path
+NNUNET_PATH=$(python -c "import nnunetv2; print(nnunetv2.__path__[0])")
+
+# Create directories
+mkdir -p "$NNUNET_PATH/training/hierarchy/utils"
+mkdir -p "$NNUNET_PATH/training/nnUNetTrainer/network_training"
+
+# Copy hierarchy module
+cp hierarchy/__init__.py "$NNUNET_PATH/training/hierarchy/"
+cp hierarchy/config.py "$NNUNET_PATH/training/hierarchy/"
+cp hierarchy/utils/__init__.py "$NNUNET_PATH/training/hierarchy/utils/"
+cp hierarchy/utils/utils.py "$NNUNET_PATH/training/hierarchy/utils/"
+
+# Copy loss functions
+cp training/loss/*.py "$NNUNET_PATH/training/loss/"
+
+# Copy trainers
+cp training/nnUNetTrainer/network_training/*.py "$NNUNET_PATH/training/nnUNetTrainer/network_training/"
+```
+
+## 4. Set Environment Variables
+
+```bash
+export nnUNet_raw="/path/to/nnUNet_raw"
+export nnUNet_results="/path/to/nnUNet_results"
+```
+
+## 5. Directory Structure
+
+```
+your_project/
+├── nnUNet_raw/
+│   └── Dataset3062_mindaomic_remap/
+│       └── hierarchy.json          # Optional with modified trainer
+│
+├── nnUNet_results/
+│   └── Dataset3062_mindaomic_remap/
+│       └── nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring__nnUNetPlans__3d_fullres/
+│           ├── dataset.json
+│           ├── plans.json
+│           └── fold_0/
+│               └── checkpoint_best.pth
+│
+└── your_input_images/
+    ├── case001_0000.nii.gz
+    └── case002_0000.nii.gz
+```
+
+**Note:** Input images must have `_0000` suffix (channel identifier).
+
+## 6. Run Inference
+
+```bash
+nnUNetv2_predict \
+  -i /path/to/your_input_images \
+  -o /path/to/output \
+  -d 3062 \
+  -c 3d_fullres \
+  -f 0 \
+  -tr nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring
+```
+
+## 7. Verify Installation
+
+```bash
+python -c "from nnunetv2.training.nnUNetTrainer.network_training.nnUNetTrainerWassersteinLoss import nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring; print('Success!')"
 ```
 
 ## Cite this work
 
 ```bibtex
-@misc{
+@misc{wang2025labeltree,
   title = {Label Tree Semantic Losses for Rich Multi-Class Medical Image Segmentation},
   author = {Wang, Junwen and MacCormac, Oscar and Rochford, William and Kujawa, Aaron and Shapey, Jonathan and Vercauteren, Tom},
-  year = 2025,
-  month = nov,
-  primaryclass = {cs},
-  doi = {10.48550/arXiv.2507.15777},
+  year = {2025},
+  month = {nov},
+  eprint = {2507.15777},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.CV},
+  doi = {10.48550/arXiv.2507.15777}
 }
 
 ```
