@@ -1,4 +1,6 @@
-# Running Inference Without Docker
+# nnUNet Tree-Semantic Extension
+
+Tree-semantic and hierarchy-aware training extensions for `nnUNet v2`, packaged as a lightweight add-on repository (without re-uploading the full `nnUNet` source).
 
 ## 1. Create Virtual Environment
 
