@@ -49,7 +49,41 @@ export nnUNet_raw="/path/to/nnUNet_raw"
 export nnUNet_results="/path/to/nnUNet_results"
 ```
 
-## 5. Directory Structure
+## 5. Download Pretrained Model
+
+The pretrained `Dataset3062_mindaomic_remap` model is published on Hugging Face:
+
+`https://hf.co/FrankWJW/nnunet-tree-semantic-extension`
+
+Clone or download that model repo and place the nested `nnUNet_results/` tree into your local `nnUNet_results` directory.
+
+Example:
+
+```bash
+git clone git@hf.co:FrankWJW/nnunet-tree-semantic-extension
+
+cp -r \
+  nnunet-tree-semantic-extension/nnUNet_results/Dataset3062_mindaomic_remap \
+  "$nnUNet_results/"
+```
+
+The published model repo keeps the exact nnUNet results layout:
+
+```text
+nnunet-tree-semantic-extension/
+├── README.md
+└── nnUNet_results/
+    └── Dataset3062_mindaomic_remap/
+        └── nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring__nnUNetPlans__3d_fullres/
+            ├── dataset.json
+            ├── dataset_fingerprint.json
+            ├── plans.json
+            └── fold_0/
+                ├── checkpoint_best.pth
+                └── checkpoint_final.pth
+```
+
+## 6. Directory Structure
 
 ```
 your_project/
@@ -61,9 +95,11 @@ your_project/
 │   └── Dataset3062_mindaomic_remap/
 │       └── nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring__nnUNetPlans__3d_fullres/
 │           ├── dataset.json
+│           ├── dataset_fingerprint.json
 │           ├── plans.json
 │           └── fold_0/
-│               └── checkpoint_best.pth
+│               ├── checkpoint_best.pth
+│               └── checkpoint_final.pth
 │
 └── your_input_images/
     ├── case001_0000.nii.gz
@@ -72,7 +108,7 @@ your_project/
 
 **Note:** Input images must have `_0000` suffix (channel identifier).
 
-## 6. Run Inference
+## 7. Run Inference
 
 ```bash
 nnUNetv2_predict \
@@ -84,7 +120,7 @@ nnUNetv2_predict \
   -tr nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring
 ```
 
-## 7. Verify Installation
+## 8. Verify Installation
 
 ```bash
 python -c "from nnunetv2.training.nnUNetTrainer.network_training.nnUNetTrainerWassersteinLoss import nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring; print('Success!')"
