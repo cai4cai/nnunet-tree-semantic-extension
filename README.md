@@ -53,14 +53,14 @@ export nnUNet_results="/path/to/nnUNet_results"
 
 The pretrained `Dataset3062_mindaomic_remap` model is published on Hugging Face:
 
-`https://hf.co/FrankWJW/nnunet-tree-semantic-extension`
+`https://hf.co/cai4cai/nnunet-tree-semantic-extension`
 
 Clone or download that model repo and place the nested `nnUNet_results/` tree into your local `nnUNet_results` directory.
 
 Example:
 
 ```bash
-git clone git@hf.co:FrankWJW/nnunet-tree-semantic-extension
+git clone git@hf.co:cai4cai/nnunet-tree-semantic-extension
 
 cp -r \
   nnunet-tree-semantic-extension/nnUNet_results/Dataset3062_mindaomic_remap \
