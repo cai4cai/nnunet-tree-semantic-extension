@@ -9,7 +9,17 @@ __pycache__/
 .coverage
 htmlcov/
 
+# Local Python/environment artifacts
+nnunet_env/
+.matplotlib/
+
+# Local nnU-Net data/results
+nnUNet_raw/
+nnUNet_preprocessed/
+nnUNet_results/
+
 # Local editor/project state
+.codex
 .vscode/
 .idea/
 
