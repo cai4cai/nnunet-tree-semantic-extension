@@ -2,6 +2,9 @@ FROM python:3.10-slim
 
 # Use latest nnUNet from upstream
 ARG NNUNET_REPO_URL=https://github.com/MIC-DKFZ/nnUNet.git
+ARG USER_ID=1000
+ARG GROUP_ID=1000
+ARG USER=nnunet
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PIP_NO_CACHE_DIR=1
 ENV PYTHONUNBUFFERED=1
@@ -19,6 +22,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+
+RUN addgroup --gid ${GROUP_ID} ${USER} && \
+    adduser --disabled-password --gecos '' --uid ${USER_ID} --gid ${GROUP_ID} ${USER}
 
 # Install latest PyTorch stack.
 # For CUDA wheels, pass: --build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cu124
@@ -52,6 +58,7 @@ RUN cp /tmp/extension/hierarchy/config.py ${NNUNET_SRC}/nnunetv2/training/hierar
 
 # Reinstall so entry points/imports are refreshed with overlaid files
 RUN pip install --no-cache-dir -e ${NNUNET_SRC}
+RUN pip install --no-cache-dir nibabel scipy
 
 WORKDIR /workspace
 CMD ["bash"]
