@@ -128,6 +128,19 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Comma-separated trainer class names. Default: current WBP table trainers.",
     )
+    parser.add_argument(
+        "--seed-label",
+        default="single",
+        help="Seed label to write into every metric row. Use 'single' for the original Priority 2 outputs.",
+    )
+    parser.add_argument(
+        "--prediction-folder-template",
+        default="labelsTs_predicted_{train_id}/{trainer}",
+        help=(
+            "Prediction directory template relative to each test dataset directory. "
+            "Available fields: train_id, train_dataset, seed, trainer, method."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -285,6 +298,44 @@ def find_score_file(nnunet_results: Path, test_dataset: str, trainer: str, train
     return score_path
 
 
+def output_paths(output_dir: Path, seed_label: str) -> tuple[Path, Path, Path]:
+    if seed_label == "single":
+        suffix = ""
+    else:
+        suffix = f"_seed_{seed_label}"
+    return (
+        output_dir / f"wbp_subject_metrics{suffix}.csv",
+        output_dir / f"wbp_subject_class_metrics{suffix}.csv",
+        output_dir / f"wbp_subject_metric_validation{suffix}.csv",
+    )
+
+
+def prediction_dir_from_template(
+    dataset_dir: Path,
+    template: str,
+    train_id: str,
+    train_dataset: str,
+    seed_label: str,
+    trainer: str,
+) -> Path:
+    method = METHOD_LABELS[trainer]
+    try:
+        relative_path = template.format(
+            train_id=train_id,
+            train_dataset=train_dataset,
+            seed=seed_label,
+            trainer=trainer,
+            method=method,
+        )
+    except KeyError as exc:
+        raise ValueError(
+            f"unknown prediction folder template field {{{exc.args[0]}}}; "
+            "valid fields are train_id, train_dataset, seed, trainer, method"
+        ) from exc
+    path = Path(relative_path).expanduser()
+    return path if path.is_absolute() else dataset_dir / path
+
+
 def validate_case_sets(label_dir: Path, prediction_dir: Path, max_cases: int | None = None) -> list[str]:
     label_cases = {case_id(path): path for path in sorted(label_dir.glob("*.nii.gz"))}
     prediction_cases = {case_id(path): path for path in sorted(prediction_dir.glob("*.nii.gz"))}
@@ -316,15 +367,15 @@ def write_subject_metrics(
     train_id_filter: set[str] | None = None,
     test_dataset_filter: set[str] | None = None,
     trainer_filter: set[str] | None = None,
+    seed_label: str = "single",
+    prediction_folder_template: str = "labelsTs_predicted_{train_id}/{trainer}",
 ) -> tuple[Path, Path, Path]:
     require_metric_dependencies()
     metrics = metrics or {"dice", "nsd"}
     compute_dice = "dice" in metrics
     compute_nsd = "nsd" in metrics
     output_dir.mkdir(parents=True, exist_ok=True)
-    subject_csv = output_dir / "wbp_subject_metrics.csv"
-    class_csv = output_dir / "wbp_subject_class_metrics.csv"
-    validation_csv = output_dir / "wbp_subject_metric_validation.csv"
+    subject_csv, class_csv, validation_csv = output_paths(output_dir, seed_label)
 
     subject_rows: list[dict[str, str]] = []
     class_rows: list[dict[str, str]] = []
@@ -342,13 +393,19 @@ def write_subject_metrics(
             label_dir = dataset_dir / "labelsTs"
             labels = label_mapping(dataset_dir / "dataset.json")
             class_names = list(labels)
-            prediction_root = dataset_dir / f"labelsTs_predicted_{train_id}"
 
             for trainer in TRAINER_ORDER:
                 if trainer_filter is not None and trainer not in trainer_filter:
                     continue
                 method = METHOD_LABELS[trainer]
-                prediction_dir = prediction_root / trainer
+                prediction_dir = prediction_dir_from_template(
+                    dataset_dir=dataset_dir,
+                    template=prediction_folder_template,
+                    train_id=train_id,
+                    train_dataset=train_dataset,
+                    seed_label=seed_label,
+                    trainer=trainer,
+                )
                 if not prediction_dir.exists():
                     raise FileNotFoundError(f"missing prediction directory: {prediction_dir}")
                 cases = validate_case_sets(label_dir, prediction_dir, max_cases)
@@ -400,7 +457,7 @@ def write_subject_metrics(
                                     "train_dataset": train_label,
                                     "test_dataset": test_label,
                                     "subject_id": subject_id,
-                                    "seed": "single",
+                                    "seed": seed_label,
                                     "method": method,
                                     "class_name": class_name,
                                     "metric": metric,
@@ -429,7 +486,7 @@ def write_subject_metrics(
                                 "train_dataset": train_label,
                                 "test_dataset": test_label,
                                 "subject_id": subject_id,
-                                "seed": "single",
+                                "seed": seed_label,
                                 "method": method,
                                 "metric": metric,
                                 "value": csv_value(value),
@@ -505,6 +562,8 @@ def main() -> None:
         train_id_filter=parse_csv_filter(args.train_ids),
         test_dataset_filter=parse_csv_filter(args.test_datasets),
         trainer_filter=parse_csv_filter(args.trainers),
+        seed_label=args.seed_label,
+        prediction_folder_template=args.prediction_folder_template,
     )
     print(f"wrote {subject_csv}")
     print(f"wrote {class_csv}")
