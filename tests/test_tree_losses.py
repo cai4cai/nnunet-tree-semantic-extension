@@ -105,6 +105,40 @@ def test_treeweighted_cross_entropy_matches_manual_value(extension_modules):
     assert torch.isclose(loss, torch.tensor(expected, device=device), atol=1e-6)
 
 
+def test_treeweighted_cross_entropy_includes_ancestor_node_weights(extension_modules):
+    treesemantic, _ = extension_modules
+    edge_list = [
+        (6, 4, 0.25),
+        (6, 5, 0.75),
+        (4, 0, 1.5),
+        (4, 1, 0.5),
+        (5, 2, 2.0),
+        (5, 3, 3.0),
+    ]
+    loss_fn = treesemantic.TreeWeightedCrossEntropyLoss(
+        edge_list=edge_list,
+        root_index=6,
+    )
+
+    device = loss_fn.device
+    logits = torch.tensor(
+        [[[[[0.0]]], [[[1.0]]], [[[2.0]]], [[[3.0]]]]],
+        dtype=torch.float32,
+        device=device,
+    )
+    target = torch.tensor([[[[[2.0]]]]], dtype=torch.float32, device=device)
+
+    loss = loss_fn(logits, target)
+
+    probs = torch.softmax(logits[:, :, 0, 0, 0], dim=1)[0]
+    expected = (
+        -2.0 * torch.log(probs[2] + 1e-6)
+        -0.75 * torch.log(probs[2] + probs[3] + 1e-6)
+        -torch.log(probs.sum() + 1e-6)
+    )
+    assert torch.isclose(loss, expected, atol=1e-6)
+
+
 def test_treeweighted_ce_plus_dice_combines_terms(extension_modules):
     treesemantic, _ = extension_modules
     loss_fn = treesemantic.TreeWeighted_CE_plus_Dice_loss(
@@ -178,18 +212,51 @@ def test_wasserstein_forward_respects_alpha_beta(extension_modules):
         root_node=6,
         device="cpu",
         alpha=0.5,
-        beta=1.0,
+        beta=0.25,
         base_loss=ConstantBaseLoss(),
     )
 
-    # Target class == predicted class(1) => Wasserstein term is 0.
-    prob1 = torch.tensor([[[[[0.0]]], [[[10.0]]], [[[0.0]]], [[[0.0]]]]], dtype=torch.float32)
+    prob1 = torch.tensor([[[[[0.0]]], [[[0.0]]], [[[0.0]]], [[[10.0]]]]], dtype=torch.float32)
     prob2 = torch.tensor([[[[[1.0]]]]], dtype=torch.float32)
 
     loss = loss_fn(prob1, prob2)
     one_hot = torch.zeros_like(prob2).expand(-1, prob1.shape[1], -1, -1, -1).clone().scatter_(1, prob2.long(), 1.0)
-    expected = 0.5 * torch.tensor(2.0) + loss_fn.wasserstein_distance(prob1.softmax(dim=1), one_hot)
+    expected = 0.5 * torch.tensor(2.0) + 0.25 * loss_fn.wasserstein_distance(prob1.softmax(dim=1), one_hot)
     assert torch.isclose(loss, expected, atol=1e-6)
+
+
+def test_wasserstein_distance_ignores_background_target(extension_modules):
+    _, treewasserstein = extension_modules
+    edges = [
+        (6, 4, 1.0),
+        (6, 5, 1.0),
+        (4, 0, 1.0),
+        (4, 1, 1.0),
+        (5, 2, 1.0),
+        (5, 3, 1.0),
+    ]
+    loss_fn = treewasserstein.WassersteinBasedLoss(
+        edges=edges,
+        root_node=6,
+        device="cpu",
+        alpha=0.0,
+        beta=1.0,
+    )
+
+    probs = torch.tensor(
+        [[[[[0.0]]], [[[0.0]]], [[[0.0]]], [[[1.0]]]]],
+        dtype=torch.float32,
+    )
+    background_target = torch.tensor(
+        [[[[[1.0]]], [[[0.0]]], [[[0.0]]], [[[0.0]]]]],
+        dtype=torch.float32,
+    )
+
+    assert torch.isclose(
+        loss_fn.wasserstein_distance(probs, background_target),
+        torch.tensor(0.0),
+        atol=1e-6,
+    )
 
 
 def test_wasserstein_example_calling_case(extension_modules):
