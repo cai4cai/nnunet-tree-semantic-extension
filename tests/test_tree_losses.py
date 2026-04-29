@@ -87,6 +87,207 @@ def extension_modules():
     return treesemantic, treewasserstein
 
 
+@pytest.fixture(scope="session")
+def hierarchical_ce_module():
+    _install_nnunet_shims()
+    return _load_module(
+        "extension_hierarchical_ce",
+        REPO_ROOT / "training" / "loss" / "hierarchical_ce.py",
+    )
+
+
+def _hxe_edges():
+    return [
+        (6, 4, 1.0),
+        (6, 5, 1.0),
+        (4, 0, 1.0),
+        (4, 1, 1.0),
+        (5, 2, 1.0),
+        (5, 3, 1.0),
+    ]
+
+
+def test_hxe_leaf_paths_extract_root_to_leaf_paths(hierarchical_ce_module):
+    paths = hierarchical_ce_module.leaf_paths(_hxe_edges(), root_node=6)
+
+    assert paths == {
+        0: (6, 4, 0),
+        1: (6, 4, 1),
+        2: (6, 5, 2),
+        3: (6, 5, 3),
+    }
+
+
+def test_hxe_sibling_groups_extract_reachable_child_groups(hierarchical_ce_module):
+    groups = hierarchical_ce_module.sibling_groups(_hxe_edges(), root_node=6)
+
+    assert groups == {
+        6: (4, 5),
+        4: (0, 1),
+        5: (2, 3),
+    }
+
+
+def test_hxe_matches_manual_sibling_conditional_probabilities(hierarchical_ce_module):
+    loss_fn = hierarchical_ce_module.HierarchicalCrossEntropyLoss(
+        edge_list=_hxe_edges(),
+        root_node=6,
+        alpha=0.5,
+        reduction="mean",
+    )
+    probs = torch.tensor([0.1, 0.2, 0.3, 0.4], dtype=torch.float32)
+    logits = torch.log(probs).reshape(1, 4, 1, 1, 1)
+    target = torch.tensor([[[[[2]]]]], dtype=torch.long)
+
+    loss = loss_fn(logits, target)
+
+    expected = -torch.log(torch.tensor(0.7)) - 0.5 * torch.log(torch.tensor(0.3 / 0.7))
+    assert torch.isclose(loss, expected, atol=1e-6)
+
+
+def test_hxe_adds_eps_inside_log_without_clamping_conditional_probability(hierarchical_ce_module):
+    eps = 1e-3
+    loss_fn = hierarchical_ce_module.HierarchicalCrossEntropyLoss(
+        edge_list=[(2, 0, 1.0), (2, 1, 1.0)],
+        root_node=2,
+        eps=eps,
+        reduction="mean",
+    )
+    probs = torch.tensor([eps / 2, 1.0 - eps / 2], dtype=torch.float32)
+    logits = torch.log(probs).reshape(1, 2, 1, 1, 1)
+    target = torch.tensor([[[[[0]]]]], dtype=torch.long)
+
+    loss = loss_fn(logits, target)
+
+    expected = -torch.log(probs[0] + eps)
+    clamped = -torch.log(torch.tensor(eps))
+    assert torch.isclose(loss, expected, atol=1e-6)
+    assert not torch.isclose(loss, clamped, atol=1e-6)
+
+
+def test_hxe_treats_background_as_normal_leaf_by_default(hierarchical_ce_module):
+    loss_fn = hierarchical_ce_module.HierarchicalCrossEntropyLoss(
+        edge_list=_hxe_edges(),
+        root_node=6,
+        alpha=0.5,
+        reduction="mean",
+    )
+    probs = torch.tensor([0.1, 0.2, 0.3, 0.4], dtype=torch.float32)
+    logits = torch.log(probs).reshape(1, 4, 1, 1, 1)
+    target = torch.tensor([[[[[0]]]]], dtype=torch.long)
+
+    loss = loss_fn(logits, target)
+
+    expected = -torch.log(torch.tensor(0.3)) - 0.5 * torch.log(torch.tensor(0.1 / 0.3))
+    assert torch.isclose(loss, expected, atol=1e-6)
+
+
+def test_hxe_uses_explicit_edge_weights_and_class_order(hierarchical_ce_module):
+    loss_fn = hierarchical_ce_module.HierarchicalCrossEntropyLoss(
+        edge_list=_hxe_edges(),
+        root_node=6,
+        id_classes=[2, 1, 3, 0],
+        edge_weights={
+            (6, 4): 1.0,
+            (6, 5): 2.0,
+            (4, 0): 1.0,
+            (4, 1): 1.0,
+            (5, 2): 3.0,
+            (5, 3): 1.0,
+        },
+        reduction="mean",
+    )
+    probs_by_channel = torch.tensor([0.3, 0.2, 0.4, 0.1], dtype=torch.float32)
+    logits = torch.log(probs_by_channel).reshape(1, 4, 1, 1, 1)
+    target = torch.tensor([[[[[2]]]]], dtype=torch.long)
+
+    loss = loss_fn(logits, target)
+
+    expected = -2.0 * torch.log(torch.tensor(0.7)) - 3.0 * torch.log(torch.tensor(0.3 / 0.7))
+    assert torch.isclose(loss, expected, atol=1e-6)
+
+
+def test_hxe_differs_from_treeweighted_all_node_ce(extension_modules, hierarchical_ce_module):
+    treesemantic, _ = extension_modules
+    edge_list = _hxe_edges()
+    hxe = hierarchical_ce_module.HierarchicalCrossEntropyLoss(
+        edge_list=edge_list,
+        root_node=6,
+        alpha=0.5,
+        reduction="mean",
+    )
+    twce = treesemantic.TreeWeightedCrossEntropyLoss(
+        edge_list=edge_list,
+        root_index=6,
+    )
+    probs = torch.tensor([0.1, 0.2, 0.3, 0.4], dtype=torch.float32)
+    logits = torch.log(probs).reshape(1, 4, 1, 1, 1)
+    target = torch.tensor([[[[[2]]]]], dtype=torch.float32)
+
+    hxe_loss = hxe(logits, target.long())
+    twce_loss = twce(logits, target)
+
+    assert not torch.isclose(hxe_loss, twce_loss, atol=1e-6)
+
+
+def test_hxe_supports_dense_3d_targets_and_reductions(hierarchical_ce_module):
+    none_loss_fn = hierarchical_ce_module.HierarchicalCrossEntropyLoss(
+        edge_list=_hxe_edges(),
+        root_node=6,
+        reduction="none",
+    )
+    mean_loss_fn = hierarchical_ce_module.HierarchicalCrossEntropyLoss(
+        edge_list=_hxe_edges(),
+        root_node=6,
+        reduction="mean",
+    )
+    sum_loss_fn = hierarchical_ce_module.HierarchicalCrossEntropyLoss(
+        edge_list=_hxe_edges(),
+        root_node=6,
+        reduction="sum",
+    )
+    logits = torch.linspace(-2.0, 2.0, steps=2 * 4 * 2 * 3 * 4).reshape(2, 4, 2, 3, 4)
+    target = (torch.arange(2 * 2 * 3 * 4).reshape(2, 1, 2, 3, 4) % 4).long()
+
+    per_voxel_loss = none_loss_fn(logits, target)
+    mean_loss = mean_loss_fn(logits, target)
+    sum_loss = sum_loss_fn(logits, target[:, 0])
+
+    assert per_voxel_loss.shape == (2, 2, 3, 4)
+    assert torch.isfinite(per_voxel_loss).all()
+    assert torch.isclose(mean_loss, per_voxel_loss.mean(), atol=1e-6)
+    assert torch.isclose(sum_loss, per_voxel_loss.sum(), atol=1e-6)
+
+
+def test_hxe_ignore_label_excludes_voxels_from_mean(hierarchical_ce_module):
+    loss_fn = hierarchical_ce_module.HierarchicalCrossEntropyLoss(
+        edge_list=_hxe_edges(),
+        root_node=6,
+        ignore_label=99,
+        reduction="mean",
+    )
+    probs = torch.tensor(
+        [
+            [0.1, 0.9],
+            [0.2, 0.05],
+            [0.3, 0.03],
+            [0.4, 0.02],
+        ],
+        dtype=torch.float32,
+    )
+    logits = torch.log(probs).reshape(1, 4, 1, 1, 2)
+    target = torch.tensor([[[[[2, 99]]]]], dtype=torch.long)
+
+    loss = loss_fn(logits, target)
+
+    expected = hierarchical_ce_module.HierarchicalCrossEntropyLoss(
+        edge_list=_hxe_edges(),
+        root_node=6,
+        reduction="mean",
+    )(logits[..., :1], target[..., :1])
+    assert torch.isclose(loss, expected, atol=1e-6)
+
+
 def test_treeweighted_cross_entropy_matches_manual_value(extension_modules):
     treesemantic, _ = extension_modules
     loss_fn = treesemantic.TreeWeightedCrossEntropyLoss(
