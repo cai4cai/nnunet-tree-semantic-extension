@@ -280,3 +280,164 @@ def test_wasserstein_example_calling_case(extension_modules):
 
     # Matches the module's __main__ demo structure and expected weighted distance.
     assert torch.isclose(dist, torch.tensor(0.6), atol=1e-6)
+
+
+def _gwdl_edges():
+    return [
+        (6, 4, 1.0),
+        (6, 5, 1.0),
+        (4, 1, 1.0),
+        (4, 2, 1.0),
+        (5, 0, 1.0),
+        (5, 3, 1.0),
+    ]
+
+
+def test_generalized_wasserstein_dice_perfect_prediction_near_zero(extension_modules):
+    _, treewasserstein = extension_modules
+    loss_fn = treewasserstein.GeneralizedWassersteinDiceLoss(
+        edges=_gwdl_edges(),
+        root_node=6,
+        reduction="mean",
+    )
+
+    target = torch.tensor([[[[[0, 1]], [[2, 3]]]]], dtype=torch.long)
+    logits = torch.full((1, 4, 2, 1, 2), -40.0)
+    logits.scatter_(1, target, 40.0)
+
+    loss = loss_fn(logits, target)
+
+    assert loss.item() == pytest.approx(0.0, abs=1e-6)
+
+
+def test_generalized_wasserstein_dice_penalizes_siblings_less_than_distant_classes(extension_modules):
+    _, treewasserstein = extension_modules
+    loss_fn = treewasserstein.GeneralizedWassersteinDiceLoss(
+        edges=_gwdl_edges(),
+        root_node=6,
+        reduction="mean",
+    )
+    target = torch.tensor([[[[[1]]]]], dtype=torch.long)
+
+    sibling_logits = torch.tensor([[[[[-40.0]]], [[[-40.0]]], [[[40.0]]], [[[-40.0]]]]])
+    distant_logits = torch.tensor([[[[[-40.0]]], [[[-40.0]]], [[[-40.0]]], [[[40.0]]]]])
+
+    sibling_loss = loss_fn(sibling_logits, target)
+    distant_loss = loss_fn(distant_logits, target)
+
+    assert sibling_loss < distant_loss
+
+
+def test_generalized_wasserstein_dice_handles_background_with_zero_alpha(extension_modules):
+    _, treewasserstein = extension_modules
+    loss_fn = treewasserstein.GeneralizedWassersteinDiceLoss(
+        edges=_gwdl_edges(),
+        root_node=6,
+        reduction="mean",
+    )
+    target = torch.zeros((1, 1, 1, 1, 1), dtype=torch.long)
+
+    background_logits = torch.tensor([[[[[40.0]]], [[[-40.0]]], [[[-40.0]]], [[[-40.0]]]]])
+    foreground_logits = torch.tensor([[[[[-40.0]]], [[[40.0]]], [[[-40.0]]], [[[-40.0]]]]])
+
+    assert loss_fn.alpha[0].item() == pytest.approx(0.0)
+    assert loss_fn(background_logits, target).item() == pytest.approx(0.0, abs=1e-6)
+    assert loss_fn(foreground_logits, target).item() == pytest.approx(1.0, abs=1e-4)
+
+
+def test_generalized_wasserstein_dice_matches_soft_prediction_formula(extension_modules):
+    _, treewasserstein = extension_modules
+    dist_matrix = torch.tensor(
+        [
+            [0.0, 1.0, 1.0],
+            [1.0, 0.0, 0.5],
+            [1.0, 0.5, 0.0],
+        ],
+        dtype=torch.float32,
+    )
+    loss_fn = treewasserstein.GeneralizedWassersteinDiceLoss(
+        dist_matrix=dist_matrix,
+        smooth_nr=0.0,
+        smooth_dr=0.0,
+        reduction="mean",
+    )
+    probs = torch.tensor([0.2, 0.3, 0.5], dtype=torch.float32)
+    logits = torch.log(probs).reshape(1, 3, 1, 1, 1)
+    target = torch.tensor([[[[[1]]]]], dtype=torch.long)
+
+    wasserstein_map = 0.2 * 1.0 + 0.3 * 0.0 + 0.5 * 0.5
+    true_pos = 1.0 - wasserstein_map
+    expected = 1.0 - (2.0 * true_pos) / (2.0 * true_pos + wasserstein_map)
+
+    assert loss_fn(logits, target).item() == pytest.approx(expected, abs=1e-6)
+
+
+def test_generalized_wasserstein_dice_rejects_invalid_distance_matrix(extension_modules):
+    _, treewasserstein = extension_modules
+
+    with pytest.raises(ValueError, match="negative"):
+        treewasserstein.GeneralizedWassersteinDiceLoss(
+            dist_matrix=torch.tensor([[0.0, -1.0], [1.0, 0.0]])
+        )
+
+    with pytest.raises(ValueError, match="diagonal"):
+        treewasserstein.GeneralizedWassersteinDiceLoss(
+            dist_matrix=torch.tensor([[0.1, 1.0], [1.0, 0.0]])
+        )
+
+
+def test_generalized_wasserstein_dice_supports_dense_3d_targets_and_reductions(extension_modules):
+    _, treewasserstein = extension_modules
+    dist_matrix = torch.tensor(
+        [
+            [0.0, 1.0, 1.0, 1.0],
+            [1.0, 0.0, 0.5, 1.0],
+            [1.0, 0.5, 0.0, 1.0],
+            [1.0, 1.0, 1.0, 0.0],
+        ],
+        dtype=torch.float32,
+    )
+    none_loss_fn = treewasserstein.GeneralizedWassersteinDiceLoss(
+        dist_matrix=dist_matrix,
+        reduction="none",
+    )
+    mean_loss_fn = treewasserstein.GeneralizedWassersteinDiceLoss(
+        dist_matrix=dist_matrix,
+        reduction="mean",
+    )
+    sum_loss_fn = treewasserstein.GeneralizedWassersteinDiceLoss(
+        dist_matrix=dist_matrix,
+        reduction="sum",
+    )
+
+    logits = torch.linspace(-2.0, 2.0, steps=2 * 4 * 2 * 3 * 4).reshape(2, 4, 2, 3, 4)
+    target = (torch.arange(2 * 2 * 3 * 4).reshape(2, 1, 2, 3, 4) % 4).long()
+
+    per_batch_loss = none_loss_fn(logits, target)
+    mean_loss = mean_loss_fn(logits, target)
+    sum_loss = sum_loss_fn(logits, target[:, 0])
+
+    assert per_batch_loss.shape == (2,)
+    assert torch.isfinite(per_batch_loss).all()
+    assert torch.isclose(mean_loss, per_batch_loss.mean(), atol=1e-6)
+    assert torch.isclose(sum_loss, per_batch_loss.sum(), atol=1e-6)
+
+
+def test_generalized_wasserstein_dice_uses_explicit_hierarchy_class_order(extension_modules):
+    _, treewasserstein = extension_modules
+    loss_fn = treewasserstein.GeneralizedWassersteinDiceLoss(
+        edges=_gwdl_edges(),
+        root_node=6,
+        id_classes=[2, 1, 3, 0],
+        reduction="mean",
+    )
+
+    assert loss_fn.id_classes == [2, 1, 3, 0]
+    assert loss_fn.M[0, 1].item() == pytest.approx(0.5)
+    assert loss_fn.M[0, 2].item() == pytest.approx(1.0)
+
+    target = torch.tensor([[[[[1]]]]], dtype=torch.long)
+    sibling_logits = torch.tensor([[[[[40.0]]], [[[-40.0]]], [[[-40.0]]], [[[-40.0]]]]])
+    distant_logits = torch.tensor([[[[[-40.0]]], [[[-40.0]]], [[[40.0]]], [[[-40.0]]]]])
+
+    assert loss_fn(sibling_logits, target) < loss_fn(distant_logits, target)
