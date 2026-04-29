@@ -25,6 +25,7 @@ nnUNet_results/
 
 # Local history/scratch
 .history/
+.worktrees/
 
 # OS
 .DS_Store
