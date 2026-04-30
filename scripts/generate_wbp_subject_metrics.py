@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import csv
 import importlib
 import json
@@ -15,18 +16,23 @@ from typing import Any
 import numpy as np
 
 
-MISSING_DEPENDENCY: ModuleNotFoundError | None = None
+MISSING_NIBABEL: ModuleNotFoundError | None = None
+MISSING_SURFACE_DISTANCE: ModuleNotFoundError | None = None
 nib: Any = None
-ndimage: Any = None
-cKDTree: Any = None
+compute_surface_distances: Any = None
+compute_surface_dice_at_tolerance: Any = None
 
 try:
     nib = importlib.import_module("nibabel")
-    ndimage = importlib.import_module("scipy.ndimage")
-    spatial: Any = importlib.import_module("scipy.spatial")
-    cKDTree = spatial.cKDTree
 except ModuleNotFoundError as exc:
-    MISSING_DEPENDENCY = exc
+    MISSING_NIBABEL = exc
+
+try:
+    surface_distance: Any = importlib.import_module("surface_distance")
+    compute_surface_distances = surface_distance.compute_surface_distances
+    compute_surface_dice_at_tolerance = surface_distance.compute_surface_dice_at_tolerance
+except ModuleNotFoundError as exc:
+    MISSING_SURFACE_DISTANCE = exc
 
 
 DATASETS = {
@@ -73,6 +79,8 @@ SMALL_CLASS_NAMES = [
     "CC_Central",
     "CC_Mid_Anterior",
 ]
+
+ORIGINAL_EVALUATOR_SPACING = [1.5, 1.5, 1.5]
 
 
 def existing_path(value: str | None) -> Path | None:
@@ -128,6 +136,12 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Comma-separated trainer class names. Default: current WBP table trainers.",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=int(os.environ.get("WBP_METRIC_WORKERS", "1")),
+        help="Number of CPU worker processes for per-subject metric computation. Default: WBP_METRIC_WORKERS or 1.",
+    )
     return parser.parse_args()
 
 
@@ -136,12 +150,17 @@ def load_json(path: Path) -> dict:
         return json.load(f)
 
 
-def require_metric_dependencies() -> None:
-    if MISSING_DEPENDENCY is not None:
+def require_metric_dependencies(metrics: set[str]) -> None:
+    if MISSING_NIBABEL is not None:
         raise ModuleNotFoundError(
-            f"missing Python dependency for subject metric generation: {MISSING_DEPENDENCY.name}. "
+            f"missing Python dependency for subject metric generation: {MISSING_NIBABEL.name}. "
             "Run this script inside the nnU-Net environment."
-        ) from MISSING_DEPENDENCY
+        ) from MISSING_NIBABEL
+    if "nsd" in metrics and MISSING_SURFACE_DISTANCE is not None:
+        raise ModuleNotFoundError(
+            "missing Python dependency for original NSD evaluation: surface-distance. "
+            "Install it with `pip install surface-distance`."
+        ) from MISSING_SURFACE_DISTANCE
 
 
 def read_score_file(path: Path) -> list[dict[str, float | str]]:
@@ -177,7 +196,7 @@ def label_mapping(dataset_json_path: Path) -> dict[str, int]:
 
 def load_segmentation(path: Path) -> tuple[np.ndarray, tuple[float, ...]]:
     image = nib.load(str(path))
-    data = np.asanyarray(image.dataobj)
+    data = image.get_fdata()
     spacing = tuple(float(value) for value in image.header.get_zooms()[: data.ndim])
     return data, spacing
 
@@ -185,37 +204,13 @@ def load_segmentation(path: Path) -> tuple[np.ndarray, tuple[float, ...]]:
 def dice_score(reference: np.ndarray, prediction: np.ndarray, label: int) -> float:
     ref_mask = reference == label
     pred_mask = prediction == label
-    ref_count = int(ref_mask.sum())
-    pred_count = int(pred_mask.sum())
-    if ref_count + pred_count == 0:
+    if not ref_mask.any():
         return float("nan")
-    intersection = int(np.logical_and(ref_mask, pred_mask).sum())
-    return float(2 * intersection / (ref_count + pred_count))
-
-
-def surface_mask(mask: np.ndarray) -> np.ndarray:
-    if not mask.any():
-        return np.zeros_like(mask, dtype=bool)
-    structure = ndimage.generate_binary_structure(mask.ndim, 1)
-    eroded = ndimage.binary_erosion(mask, structure=structure, border_value=0)
-    return mask & ~eroded
-
-
-def crop_to_union(
-    ref_mask: np.ndarray,
-    pred_mask: np.ndarray,
-    spacing: tuple[float, ...],
-    tolerance: float,
-) -> tuple[np.ndarray, np.ndarray]:
-    coords = np.argwhere(ref_mask | pred_mask)
-    margin = [max(1, int(math.ceil(tolerance / axis_spacing))) for axis_spacing in spacing]
-    slices = []
-    for axis in range(ref_mask.ndim):
-        start = max(0, int(coords[:, axis].min()) - margin[axis])
-        stop = min(ref_mask.shape[axis], int(coords[:, axis].max()) + margin[axis] + 1)
-        slices.append(slice(start, stop))
-    crop = tuple(slices)
-    return ref_mask[crop], pred_mask[crop]
+    if not pred_mask.any():
+        return 0.0
+    intersection = float(np.sum(ref_mask * pred_mask))
+    denominator = float(np.sum(ref_mask) + np.sum(pred_mask))
+    return float((2 * intersection) / (denominator + 1e-6))
 
 
 def normalised_surface_dice(
@@ -227,25 +222,12 @@ def normalised_surface_dice(
 ) -> float:
     ref_mask = reference == label
     pred_mask = prediction == label
-    if not ref_mask.any() and not pred_mask.any():
+    if not ref_mask.any():
         return float("nan")
-    if not ref_mask.any() or not pred_mask.any():
+    if not pred_mask.any():
         return 0.0
-
-    ref_mask, pred_mask = crop_to_union(ref_mask, pred_mask, spacing, tolerance)
-    ref_surface = surface_mask(ref_mask)
-    pred_surface = surface_mask(pred_mask)
-    if not ref_surface.any() and not pred_surface.any():
-        return float("nan")
-    if not ref_surface.any() or not pred_surface.any():
-        return 0.0
-
-    spacing_array = np.asarray(spacing, dtype=float)
-    ref_points = np.argwhere(ref_surface) * spacing_array
-    pred_points = np.argwhere(pred_surface) * spacing_array
-    ref_to_pred = cKDTree(pred_points).query(ref_points, k=1, distance_upper_bound=tolerance)[0]
-    pred_to_ref = cKDTree(ref_points).query(pred_points, k=1, distance_upper_bound=tolerance)[0]
-    return float((np.isfinite(ref_to_pred).sum() + np.isfinite(pred_to_ref).sum()) / (len(ref_points) + len(pred_points)))
+    surface_distances = compute_surface_distances(ref_mask, pred_mask, ORIGINAL_EVALUATOR_SPACING)
+    return float(compute_surface_dice_at_tolerance(surface_distances, tolerance))
 
 
 def nanmean(values: list[float]) -> float:
@@ -306,6 +288,79 @@ def write_csv(path: Path, fields: list[str], rows: list[dict[str, str]]) -> None
         writer.writerows(rows)
 
 
+def compute_subject_metric_rows(
+    subject_id: str,
+    label_path: Path,
+    prediction_path: Path,
+    labels: dict[str, int],
+    small_classes: set[str],
+    tolerance: float,
+    compute_dice: bool,
+    compute_nsd: bool,
+) -> tuple[list[tuple[str, float]], list[tuple[str, str, float]]]:
+    reference, spacing = load_segmentation(label_path)
+    prediction, pred_spacing = load_segmentation(prediction_path)
+    if reference.shape != prediction.shape:
+        raise ValueError(f"shape mismatch for {subject_id}: reference={reference.shape}, prediction={prediction.shape}")
+    if len(spacing) != len(pred_spacing) or any(abs(a - b) > 1e-5 for a, b in zip(spacing, pred_spacing)):
+        raise ValueError(f"spacing mismatch for {subject_id}: reference={spacing}, prediction={pred_spacing}")
+
+    subject_dice: list[float] = []
+    subject_nsd: list[float] = []
+    subject_small_dice: list[float] = []
+    subject_small_nsd: list[float] = []
+    class_metric_rows: list[tuple[str, str, float]] = []
+
+    for class_name, label in labels.items():
+        if compute_dice:
+            dice = dice_score(reference, prediction, label)
+            class_metric_rows.append((class_name, "Dice", dice))
+            subject_dice.append(dice)
+            if class_name in small_classes:
+                subject_small_dice.append(dice)
+        if compute_nsd:
+            nsd = normalised_surface_dice(reference, prediction, label, spacing, tolerance)
+            class_metric_rows.append((class_name, "NSD", nsd))
+            subject_nsd.append(nsd)
+            if class_name in small_classes:
+                subject_small_nsd.append(nsd)
+
+    subject_metric_rows: list[tuple[str, float]] = []
+    if compute_dice:
+        subject_metric_rows.extend(
+            [
+                ("Dice", nanmean(subject_dice)),
+                ("Dice_small", nanmean(subject_small_dice)),
+            ]
+        )
+    if compute_nsd:
+        subject_metric_rows.extend(
+            [
+                ("NSD", nanmean(subject_nsd)),
+                ("NSD_small", nanmean(subject_small_nsd)),
+            ]
+        )
+
+    return subject_metric_rows, class_metric_rows
+
+
+def compute_case_metrics(
+    case_args: tuple[str, Path, Path, dict[str, int], set[str], float, bool, bool],
+) -> tuple[str, list[tuple[str, float]], list[tuple[str, str, float]]]:
+    subject_id, label_path, prediction_path, labels, small_classes, tolerance, compute_dice, compute_nsd = case_args
+    subject_metric_rows, class_metric_rows = compute_subject_metric_rows(
+        subject_id=subject_id,
+        label_path=label_path,
+        prediction_path=prediction_path,
+        labels=labels,
+        small_classes=small_classes,
+        tolerance=tolerance,
+        compute_dice=compute_dice,
+        compute_nsd=compute_nsd,
+    )
+    return subject_id, subject_metric_rows, class_metric_rows
+
+
 def write_subject_metrics(
     nnunet_raw: Path,
     nnunet_results: Path,
@@ -316,9 +371,12 @@ def write_subject_metrics(
     train_id_filter: set[str] | None = None,
     test_dataset_filter: set[str] | None = None,
     trainer_filter: set[str] | None = None,
+    workers: int = 1,
 ) -> tuple[Path, Path, Path]:
-    require_metric_dependencies()
     metrics = metrics or {"dice", "nsd"}
+    require_metric_dependencies(metrics)
+    if workers < 1:
+        raise ValueError(f"workers must be at least 1, got {workers}")
     compute_dice = "dice" in metrics
     compute_nsd = "nsd" in metrics
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -354,74 +412,46 @@ def write_subject_metrics(
                 cases = validate_case_sets(label_dir, prediction_dir, max_cases)
                 print(
                     f"computing subject metrics: train={train_label} test={test_label} "
-                    f"method={method} cases={len(cases)}",
+                    f"method={method} cases={len(cases)} workers={workers}",
                     flush=True,
                 )
                 per_class_values: dict[str, dict[str, list[float]]] = {
                     class_name: {"Dice": [], "NSD": []} for class_name in class_names
                 }
 
-                for subject_id in cases:
-                    reference, spacing = load_segmentation(label_dir / f"{subject_id}.nii.gz")
-                    prediction, pred_spacing = load_segmentation(prediction_dir / f"{subject_id}.nii.gz")
-                    if reference.shape != prediction.shape:
-                        raise ValueError(
-                            f"shape mismatch for {subject_id}: reference={reference.shape}, prediction={prediction.shape}"
-                        )
-                    if len(spacing) != len(pred_spacing) or any(abs(a - b) > 1e-5 for a, b in zip(spacing, pred_spacing)):
-                        raise ValueError(
-                            f"spacing mismatch for {subject_id}: reference={spacing}, prediction={pred_spacing}"
-                        )
+                case_args = [
+                    (
+                        subject_id,
+                        label_dir / f"{subject_id}.nii.gz",
+                        prediction_dir / f"{subject_id}.nii.gz",
+                        labels,
+                        small_classes,
+                        tolerance,
+                        compute_dice,
+                        compute_nsd,
+                    )
+                    for subject_id in cases
+                ]
+                if workers == 1:
+                    case_results = [compute_case_metrics(args) for args in case_args]
+                else:
+                    with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as executor:
+                        case_results = list(executor.map(compute_case_metrics, case_args))
 
-                    subject_dice: list[float] = []
-                    subject_nsd: list[float] = []
-                    subject_small_dice: list[float] = []
-                    subject_small_nsd: list[float] = []
-
-                    for class_name, label in labels.items():
-                        metric_values: list[tuple[str, float]] = []
-                        if compute_dice:
-                            dice = dice_score(reference, prediction, label)
-                            metric_values.append(("Dice", dice))
-                            per_class_values[class_name]["Dice"].append(dice)
-                            subject_dice.append(dice)
-                            if class_name in small_classes:
-                                subject_small_dice.append(dice)
-                        if compute_nsd:
-                            nsd = normalised_surface_dice(reference, prediction, label, spacing, tolerance)
-                            metric_values.append(("NSD", nsd))
-                            per_class_values[class_name]["NSD"].append(nsd)
-                            subject_nsd.append(nsd)
-                            if class_name in small_classes:
-                                subject_small_nsd.append(nsd)
-                        for metric, value in metric_values:
-                            class_rows.append(
-                                {
-                                    "train_dataset": train_label,
-                                    "test_dataset": test_label,
-                                    "subject_id": subject_id,
-                                    "seed": "single",
-                                    "method": method,
-                                    "class_name": class_name,
-                                    "metric": metric,
-                                    "value": csv_value(value),
-                                }
-                            )
-
-                    subject_metric_values: list[tuple[str, float]] = []
-                    if compute_dice:
-                        subject_metric_values.extend(
-                            [
-                                ("Dice", nanmean(subject_dice)),
-                                ("Dice_small", nanmean(subject_small_dice)),
-                            ]
-                        )
-                    if compute_nsd:
-                        subject_metric_values.extend(
-                            [
-                                ("NSD", nanmean(subject_nsd)),
-                                ("NSD_small", nanmean(subject_small_nsd)),
-                            ]
+                for subject_id, subject_metric_values, class_metric_values in case_results:
+                    for class_name, metric, value in class_metric_values:
+                        per_class_values[class_name][metric].append(value)
+                        class_rows.append(
+                            {
+                                "train_dataset": train_label,
+                                "test_dataset": test_label,
+                                "subject_id": subject_id,
+                                "seed": "single",
+                                "method": method,
+                                "class_name": class_name,
+                                "metric": metric,
+                                "value": csv_value(value),
+                            }
                         )
                     for metric, value in subject_metric_values:
                         subject_rows.append(
@@ -505,6 +535,7 @@ def main() -> None:
         train_id_filter=parse_csv_filter(args.train_ids),
         test_dataset_filter=parse_csv_filter(args.test_datasets),
         trainer_filter=parse_csv_filter(args.trainers),
+        workers=args.workers,
     )
     print(f"wrote {subject_csv}")
     print(f"wrote {class_csv}")

@@ -3,7 +3,7 @@ set -euo pipefail
 
 DGX_USER="${USER:-$(id -un)}"
 IMAGE_TAG="${IMAGE_TAG:-aicregistry:5000/${DGX_USER}:nnunet-wbp-metrics}"
-TORCH_INDEX_URL="${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu124}"
+TORCH_INDEX_URL="${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu121}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
