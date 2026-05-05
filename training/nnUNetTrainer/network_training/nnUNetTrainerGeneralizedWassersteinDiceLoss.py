@@ -11,7 +11,7 @@
 #    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
-"""Generalized Wasserstein Dice plus cross-entropy nnU-Net trainer.
+"""Generalized Wasserstein Dice nnU-Net trainer.
 
 Import verification:
 python -c "from nnunetv2.training.nnUNetTrainer.network_training.nnUNetTrainerGeneralizedWassersteinDiceLoss import nnUNetTrainerGeneralizedWassersteinDiceLossNoMirroring; print('Success!')"
@@ -21,8 +21,6 @@ python -c "from nnunetv2.training.nnUNetTrainer.network_training.nnUNetTrainerGe
 import os
 
 import numpy as np
-import torch
-from torch import nn
 
 from nnunetv2.training.hierarchy.config import Reader
 from nnunetv2.training.hierarchy.utils.utils import assign_weight_to_level, json_to_edge_list, load_json
@@ -32,25 +30,6 @@ from nnunetv2.training.loss.dice import MemoryEfficientSoftDiceLoss
 from nnunetv2.training.loss.treewasserstein import GeneralizedWassersteinDiceLoss
 from nnunetv2.training.nnUNetTrainer.nnUNetTrainer import nnUNetTrainer
 from nnunetv2.training.nnUNetTrainer.variants.data_augmentation.nnUNetTrainerNoMirroring import nnUNetTrainerNoMirroring
-
-
-class GWDL_and_CE_loss(nn.Module):
-    def __init__(self, gwdl_loss, ce_loss, weight_gwdl=1.0, weight_ce=1.0):
-        super().__init__()
-        self.gwdl = gwdl_loss
-        self.ce = ce_loss
-        self.weight_gwdl = weight_gwdl
-        self.weight_ce = weight_ce
-
-    def forward(self, net_output: torch.Tensor, target: torch.Tensor):
-        ce_target = target
-        if ce_target.ndim == net_output.ndim and ce_target.shape[1] == 1:
-            ce_target = ce_target[:, 0]
-        ce_target = ce_target.long()
-
-        gwdl_loss = self.gwdl(net_output, target) if self.weight_gwdl != 0 else 0
-        ce_loss = self.ce(net_output, ce_target) if self.weight_ce != 0 else 0
-        return self.weight_gwdl * gwdl_loss + self.weight_ce * ce_loss
 
 
 class nnUNetTrainerGeneralizedWassersteinDiceLoss(nnUNetTrainer):
@@ -66,12 +45,12 @@ class nnUNetTrainerGeneralizedWassersteinDiceLoss(nnUNetTrainer):
 
         if self.label_manager.has_regions:
             # GWDL expects dense class-index targets, while region labels use nnU-Net's region target format.
-            print("WARNING: GWDL+CE is not compatible with region labels. Using base segmentation loss.")
+            print("WARNING: GWDL is not compatible with region labels. Using base segmentation loss.")
             return self._build_base_loss_with_deep_supervision(base_loss)
 
         if self.label_manager.ignore_label is not None:
             # GeneralizedWassersteinDiceLoss has no voxel mask support, so ignore labels cannot be skipped safely.
-            print("WARNING: GWDL+CE does not support ignore_label targets. Using base segmentation loss.")
+            print("WARNING: GWDL does not support ignore_label targets. Using base segmentation loss.")
             return self._build_base_loss_with_deep_supervision(base_loss)
 
         dataset_config = load_json(hierarchy_path)
@@ -81,19 +60,16 @@ class nnUNetTrainerGeneralizedWassersteinDiceLoss(nnUNetTrainer):
         edge_list = json_to_edge_list(dataset_config, weight=0, index_mapping=class_name_index)
         edge_list = self.initalise_edge_weights(edge_list, class_name_index['Label mapping'])
 
-        ce_loss = torch.nn.CrossEntropyLoss()
         gwdl_loss = GeneralizedWassersteinDiceLoss(
             edges=edge_list,
             root_node=class_name_index['Label mapping'],
             device=self.device,
         )
-        loss = GWDL_and_CE_loss(gwdl_loss=gwdl_loss, ce_loss=ce_loss)
 
         print('Edge lists:', edge_list)
         print('Root nodes:', class_name_index['Label mapping'])
-        print('GWDL+CE weights:', loss.weight_gwdl, loss.weight_ce)
 
-        return self._wrap_loss_for_deep_supervision(loss)
+        return self._wrap_loss_for_deep_supervision(gwdl_loss)
 
     def _build_standard_segmentation_loss(self):
         if self.label_manager.has_regions:

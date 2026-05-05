@@ -200,12 +200,13 @@ class GeneralizedWassersteinDiceLoss(_Loss):
         if num_classes != self.M.shape[0]:
             raise ValueError("input channel count must match the distance matrix size.")
 
-        probs = input.softmax(dim=1).reshape(batch_size, num_classes, -1)
+        input_float = input.float()
+        probs = input_float.softmax(dim=1).reshape(batch_size, num_classes, -1)
         target = self._flatten_target(target, batch_size, spatial_shape).to(device=input.device)
         target_index = self._target_to_matrix_index(target)
 
-        matrix = self.M.to(device=input.device, dtype=input.dtype)
-        alpha = self.alpha.to(device=input.device, dtype=input.dtype)
+        matrix = self.M.to(device=input.device, dtype=torch.float32)
+        alpha = self.alpha.to(device=input.device, dtype=torch.float32)
         target_distances = matrix[target_index]
         wasserstein_map = (target_distances * probs.transpose(1, 2)).sum(dim=2)
 

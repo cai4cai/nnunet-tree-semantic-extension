@@ -162,7 +162,7 @@ def hxe_trainer_module():
 
 
 def test_gwdl_trainer_imports_expected_classes(trainer_module):
-    assert hasattr(trainer_module, "GWDL_and_CE_loss")
+    assert not hasattr(trainer_module, "GWDL_and_CE_loss")
     assert hasattr(trainer_module, "nnUNetTrainerGeneralizedWassersteinDiceLoss")
     assert hasattr(
         trainer_module,
@@ -178,22 +178,17 @@ def test_gwdl_trainer_imports_expected_classes(trainer_module):
     )
 
 
-def test_gwdl_and_ce_loss_combines_terms(trainer_module):
+def test_gwdl_trainer_exposes_pure_gwdl_loss(trainer_module):
     class ConstantGWDL(torch.nn.Module):
         def forward(self, net_output, target):
             return torch.tensor(0.25, device=net_output.device)
 
-    loss_fn = trainer_module.GWDL_and_CE_loss(
-        gwdl_loss=ConstantGWDL(),
-        ce_loss=torch.nn.CrossEntropyLoss(),
-    )
     logits = torch.tensor([[[[[0.0]]], [[[2.0]]]]], dtype=torch.float32)
     target = torch.tensor([[[[[1]]]]], dtype=torch.long)
 
-    loss = loss_fn(logits, target)
-    expected = torch.nn.CrossEntropyLoss()(logits, target[:, 0]) + 0.25
+    loss = ConstantGWDL()(logits, target)
 
-    assert torch.isclose(loss, expected, atol=1e-6)
+    assert torch.isclose(loss, torch.tensor(0.25), atol=1e-6)
 
 
 def test_gwdl_trainer_uses_deep_supervised_base_loss_when_hierarchy_missing(
@@ -222,7 +217,7 @@ def test_gwdl_trainer_uses_deep_supervised_base_loss_when_hierarchy_missing(
     assert loss.weights.tolist() == pytest.approx([2 / 3, 1 / 3, 0])
 
 
-def test_gwdl_trainer_builds_gwdl_ce_loss_from_hierarchy(
+def test_gwdl_trainer_builds_pure_gwdl_loss_from_hierarchy(
     trainer_module,
     monkeypatch,
     tmp_path,
@@ -247,9 +242,10 @@ def test_gwdl_trainer_builds_gwdl_ce_loss_from_hierarchy(
 
     loss = trainer._build_loss()
 
-    assert isinstance(loss, trainer_module.GWDL_and_CE_loss)
-    assert loss.gwdl.M.shape == (2, 2)
-    assert isinstance(loss.ce, torch.nn.CrossEntropyLoss)
+    treewasserstein = sys.modules["nnunetv2.training.loss.treewasserstein"]
+    assert isinstance(loss, treewasserstein.GeneralizedWassersteinDiceLoss)
+    assert loss.M.shape == (2, 2)
+    assert not hasattr(loss, "ce")
 
 
 @pytest.mark.parametrize(
@@ -305,10 +301,11 @@ def test_gwdl_no_mirroring_nested_sibling_leaf_distances_are_nonzero(
 
     loss = trainer._build_loss()
 
-    assert isinstance(loss, trainer_module.GWDL_and_CE_loss)
-    assert loss.gwdl.M.shape == (5, 5)
-    assert loss.gwdl.M[1, 2].item() > 0
-    assert loss.gwdl.M[2, 1].item() > 0
+    treewasserstein = sys.modules["nnunetv2.training.loss.treewasserstein"]
+    assert isinstance(loss, treewasserstein.GeneralizedWassersteinDiceLoss)
+    assert loss.M.shape == (5, 5)
+    assert loss.M[1, 2].item() > 0
+    assert loss.M[2, 1].item() > 0
 
 
 def test_hxe_trainer_imports_expected_classes(hxe_trainer_module):

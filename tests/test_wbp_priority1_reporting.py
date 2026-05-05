@@ -25,7 +25,7 @@ def _load_metrics_module():
 def test_priority1_method_labels_are_available_without_changing_defaults():
     metrics = _load_metrics_module()
 
-    assert metrics.METHOD_LABELS[GWDL_TRAINER] == "L_gwdl+ce"
+    assert metrics.METHOD_LABELS[GWDL_TRAINER] == "L_gwdl"
     assert metrics.METHOD_LABELS[HXE_TRAINER] == "L_hxe+seg"
 
     assert GWDL_TRAINER not in metrics.TRAINER_ORDER

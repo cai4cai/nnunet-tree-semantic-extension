@@ -64,7 +64,7 @@ METHOD_LABELS = {
     "nnUNetTrainerBaselineLossNoMirroring": "L_seg",
     "nnUNetTrainerTreeWeightedCE_plus_DiceLoss_6LevelHierarchy_NoMirroring": "L_twce+seg",
     "nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring": "L_wass+seg",
-    "nnUNetTrainerGeneralizedWassersteinDiceLoss_5LevelHierarchy_NoMirroring": "L_gwdl+ce",
+    "nnUNetTrainerGeneralizedWassersteinDiceLoss_5LevelHierarchy_NoMirroring": "L_gwdl",
     "nnUNetTrainerHierarchicalCrossEntropyLoss_5LevelHierarchy_NoMirroring": "L_hxe+seg",
 }
 

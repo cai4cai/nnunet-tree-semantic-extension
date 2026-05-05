@@ -1,3 +1,4 @@
+import math
 from collections import defaultdict
 
 import torch
@@ -226,35 +227,40 @@ class HierarchicalCrossEntropyLoss(nn.Module):
             valid_mask = target != self.ignore_label
         target_index = self._target_to_channel_index(target, valid_mask)
 
-        probs = input.softmax(dim=1).reshape(batch_size, num_classes, -1)
-        voxel_loss = input.new_zeros(batch_size, target.shape[1])
+        loss_dtype = torch.float32 if input.dtype in (torch.float16, torch.bfloat16) else input.dtype
+        if not valid_mask.any():
+            if self.reduction == "none":
+                return input.to(dtype=loss_dtype).sum(dim=1) * 0.0
+            return input.to(dtype=loss_dtype).sum() * 0.0
+
+        logits_by_voxel = input.reshape(batch_size, num_classes, -1).permute(0, 2, 1)
+        voxel_loss = input.new_zeros(batch_size, target.shape[1], dtype=loss_dtype)
+        log_eps = math.log(self.eps)
 
         for channel, leaf in enumerate(self.id_classes):
             class_mask = valid_mask & (target_index == channel)
             if not class_mask.any():
                 continue
+            class_logits = logits_by_voxel[class_mask].to(dtype=loss_dtype)
+            class_loss = class_logits.new_zeros(class_logits.shape[0], dtype=loss_dtype)
             for depth, edge in enumerate(self._path_edges[leaf]):
                 parent, child = edge
                 parent_mask = self._descendant_masks[parent].to(device=input.device)
                 child_mask = self._descendant_masks[child].to(device=input.device)
-                numerator = probs[:, child_mask, :].sum(dim=1)
-                denominator = probs[:, parent_mask, :].sum(dim=1)
-                safe_denominator = torch.where(
-                    denominator > 0,
-                    denominator,
-                    denominator.new_full((), self.eps),
+                child_log_mass = torch.logsumexp(class_logits[:, child_mask], dim=1)
+                parent_log_mass = torch.logsumexp(class_logits[:, parent_mask], dim=1)
+                log_conditional = child_log_mass - parent_log_mass
+                edge_loss = -torch.logaddexp(
+                    log_conditional,
+                    log_conditional.new_full((), log_eps),
                 )
-                conditional = numerator / safe_denominator
-                edge_loss = -torch.log(conditional + self.eps)
-                voxel_loss[class_mask] = (
-                    voxel_loss[class_mask]
-                    + self._edge_weight(edge, depth, input.dtype, input.device) * edge_loss[class_mask]
+                class_loss = class_loss + self._edge_weight(edge, depth, loss_dtype, input.device) * edge_loss.to(
+                    dtype=loss_dtype
                 )
+            voxel_loss[class_mask] = class_loss
 
         if self.reduction == "none":
             return voxel_loss.reshape(batch_size, *spatial_shape)
         if self.reduction == "sum":
             return voxel_loss[valid_mask].sum()
-        if valid_mask.any():
-            return voxel_loss[valid_mask].mean()
-        return input.sum() * 0.0
+        return voxel_loss[valid_mask].mean()

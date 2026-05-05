@@ -220,9 +220,10 @@ def test_hxe_differs_from_treeweighted_all_node_ce(extension_modules, hierarchic
         edge_list=edge_list,
         root_index=6,
     )
-    probs = torch.tensor([0.1, 0.2, 0.3, 0.4], dtype=torch.float32)
+    device = twce.device
+    probs = torch.tensor([0.1, 0.2, 0.3, 0.4], dtype=torch.float32, device=device)
     logits = torch.log(probs).reshape(1, 4, 1, 1, 1)
-    target = torch.tensor([[[[[2]]]]], dtype=torch.float32)
+    target = torch.tensor([[[[[2]]]]], dtype=torch.float32, device=device)
 
     hxe_loss = hxe(logits, target.long())
     twce_loss = twce(logits, target)
@@ -259,6 +260,22 @@ def test_hxe_supports_dense_3d_targets_and_reductions(hierarchical_ce_module):
     assert torch.isclose(sum_loss, per_voxel_loss.sum(), atol=1e-6)
 
 
+def test_hxe_accumulates_half_precision_logits_in_float(hierarchical_ce_module):
+    loss_fn = hierarchical_ce_module.HierarchicalCrossEntropyLoss(
+        edge_list=_hxe_edges(),
+        root_node=6,
+        reduction="none",
+    )
+    logits = torch.linspace(-2.0, 2.0, steps=4 * 2, dtype=torch.float16).reshape(1, 4, 1, 1, 2)
+    target = torch.tensor([[[[[0, 3]]]]], dtype=torch.long)
+
+    loss = loss_fn(logits, target)
+
+    assert loss.dtype == torch.float32
+    assert loss.shape == (1, 1, 1, 2)
+    assert torch.isfinite(loss).all()
+
+
 def test_hxe_ignore_label_excludes_voxels_from_mean(hierarchical_ce_module):
     loss_fn = hierarchical_ce_module.HierarchicalCrossEntropyLoss(
         edge_list=_hxe_edges(),
@@ -286,6 +303,24 @@ def test_hxe_ignore_label_excludes_voxels_from_mean(hierarchical_ce_module):
         reduction="mean",
     )(logits[..., :1], target[..., :1])
     assert torch.isclose(loss, expected, atol=1e-6)
+
+
+def test_hxe_all_ignored_target_returns_differentiable_zero_for_reductions(hierarchical_ce_module):
+    logits = torch.randn(1, 4, 1, 1, 2, requires_grad=True)
+    target = torch.full((1, 1, 1, 1, 2), 99, dtype=torch.long)
+
+    for reduction in ("mean", "sum"):
+        loss_fn = hierarchical_ce_module.HierarchicalCrossEntropyLoss(
+            edge_list=_hxe_edges(),
+            root_node=6,
+            ignore_label=99,
+            reduction=reduction,
+        )
+
+        loss = loss_fn(logits, target)
+
+        assert loss.requires_grad
+        assert loss.item() == pytest.approx(0.0)
 
 
 def test_treeweighted_cross_entropy_matches_manual_value(extension_modules):
@@ -546,6 +581,22 @@ def test_generalized_wasserstein_dice_handles_background_with_zero_alpha(extensi
     assert loss_fn(foreground_logits, target).item() == pytest.approx(1.0, abs=1e-4)
 
 
+def test_generalized_wasserstein_dice_half_precision_large_patch_stays_finite(extension_modules):
+    _, treewasserstein = extension_modules
+    loss_fn = treewasserstein.GeneralizedWassersteinDiceLoss(
+        edges=_gwdl_edges(),
+        root_node=6,
+        reduction="mean",
+    )
+    logits = torch.zeros((1, 4, 64, 56, 56), dtype=torch.float16)
+    target = torch.ones((1, 1, 64, 56, 56), dtype=torch.long)
+
+    loss = loss_fn(logits, target)
+
+    assert loss.dtype == torch.float32
+    assert torch.isfinite(loss)
+
+
 def test_generalized_wasserstein_dice_matches_soft_prediction_formula(extension_modules):
     _, treewasserstein = extension_modules
     dist_matrix = torch.tensor(
@@ -576,9 +627,24 @@ def test_generalized_wasserstein_dice_matches_soft_prediction_formula(extension_
 def test_generalized_wasserstein_dice_rejects_invalid_distance_matrix(extension_modules):
     _, treewasserstein = extension_modules
 
+    with pytest.raises(ValueError, match="square"):
+        treewasserstein.GeneralizedWassersteinDiceLoss(
+            dist_matrix=torch.tensor([[0.0, 1.0, 2.0], [1.0, 0.0, 1.0]])
+        )
+
     with pytest.raises(ValueError, match="negative"):
         treewasserstein.GeneralizedWassersteinDiceLoss(
             dist_matrix=torch.tensor([[0.0, -1.0], [1.0, 0.0]])
+        )
+
+    with pytest.raises(ValueError, match="finite"):
+        treewasserstein.GeneralizedWassersteinDiceLoss(
+            dist_matrix=torch.tensor([[0.0, float("inf")], [1.0, 0.0]])
+        )
+
+    with pytest.raises(ValueError, match="finite"):
+        treewasserstein.GeneralizedWassersteinDiceLoss(
+            dist_matrix=torch.tensor([[0.0, float("nan")], [1.0, 0.0]])
         )
 
     with pytest.raises(ValueError, match="diagonal"):

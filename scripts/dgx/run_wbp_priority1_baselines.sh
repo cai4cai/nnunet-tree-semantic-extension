@@ -17,6 +17,9 @@ CONFIG="${CONFIG:-3d_fullres}"
 MODE="${MODE:-plan}"
 CHECKPOINT="${CHECKPOINT:-checkpoint_final.pth}"
 MANIFEST="${MANIFEST:-${REPO_DIR}/outputs/priority1/wbp_priority1_representative_manifest.csv}"
+NNUNET_OVERLAY_PARENT="${NNUNET_OVERLAY_PARENT:-/tmp/nnunetv2_priority1_overlay}"
+METHODS="${METHODS:-}"
+NNUNET_COMPILE="${NNUNET_COMPILE:-false}"
 
 export NNUNET_ROOT
 export NNUNET_RAW
@@ -25,6 +28,7 @@ export NNUNET_RESULTS
 export nnUNet_raw="${NNUNET_RAW}"
 export nnUNet_preprocessed="${NNUNET_PREPROCESSED}"
 export nnUNet_results="${NNUNET_RESULTS}"
+export nnUNet_compile="${NNUNET_COMPILE}"
 
 case "${MODE}" in
   plan | run) ;;
@@ -71,6 +75,14 @@ run_or_print() {
   fi
 }
 
+method_enabled() {
+  local method="$1"
+  case ",${METHODS}," in
+    *",${method},"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 csv_escape() {
   local value="${1//\"/\"\"}"
   printf '"%s"' "${value}"
@@ -112,42 +124,66 @@ write_manifest_row() {
 copy_extensions_into_nnunet() {
   local nnunet_path
   nnunet_path="$(python -c "import nnunetv2; print(nnunetv2.__path__[0])")"
+  local target_path="${nnunet_path}"
 
-  echo "Copying extension files into ${nnunet_path}"
-  mkdir -p "${nnunet_path}/training/hierarchy/utils"
-  mkdir -p "${nnunet_path}/training/loss"
-  mkdir -p "${nnunet_path}/training/nnUNetTrainer/network_training"
+  if [[ ! -w "${nnunet_path}" ]]; then
+    target_path="${NNUNET_OVERLAY_PARENT}/nnunetv2"
+    echo "Installed nnU-Net path is not writable; creating overlay at ${target_path}"
+    rm -rf "${NNUNET_OVERLAY_PARENT}"
+    mkdir -p "${NNUNET_OVERLAY_PARENT}"
+    cp -a "${nnunet_path}" "${target_path}"
+    export PYTHONPATH="${NNUNET_OVERLAY_PARENT}${PYTHONPATH:+:${PYTHONPATH}}"
+  fi
 
-  cp "${REPO_DIR}/hierarchy/__init__.py" "${nnunet_path}/training/hierarchy/"
-  cp "${REPO_DIR}/hierarchy/config.py" "${nnunet_path}/training/hierarchy/"
-  cp "${REPO_DIR}/hierarchy/utils/__init__.py" "${nnunet_path}/training/hierarchy/utils/"
-  cp "${REPO_DIR}/hierarchy/utils/utils.py" "${nnunet_path}/training/hierarchy/utils/"
-  cp "${REPO_DIR}"/training/loss/*.py "${nnunet_path}/training/loss/"
+  echo "Copying extension files into ${target_path}"
+  mkdir -p "${target_path}/training/hierarchy/utils"
+  mkdir -p "${target_path}/training/loss"
+  mkdir -p "${target_path}/training/nnUNetTrainer/network_training"
+
+  cp "${REPO_DIR}/hierarchy/__init__.py" "${target_path}/training/hierarchy/"
+  cp "${REPO_DIR}/hierarchy/config.py" "${target_path}/training/hierarchy/"
+  cp "${REPO_DIR}/hierarchy/utils/__init__.py" "${target_path}/training/hierarchy/utils/"
+  cp "${REPO_DIR}/hierarchy/utils/utils.py" "${target_path}/training/hierarchy/utils/"
+  cp "${REPO_DIR}"/training/loss/*.py "${target_path}/training/loss/"
   cp "${REPO_DIR}"/training/nnUNetTrainer/network_training/*.py \
-    "${nnunet_path}/training/nnUNetTrainer/network_training/"
+    "${target_path}/training/nnUNetTrainer/network_training/"
 }
 
 verify_imports() {
   echo "Verifying priority-1 trainer imports"
   local gwdl_import="from nnunetv2.training.nnUNetTrainer.network_training.nnUNetTrainerGeneralizedWassersteinDiceLoss import nnUNetTrainerGeneralizedWassersteinDiceLoss_5LevelHierarchy_NoMirroring; print('GWDL import OK')"
   local hxe_import="from nnunetv2.training.nnUNetTrainer.network_training.nnUNetTrainerHierarchicalCrossEntropyLoss import nnUNetTrainerHierarchicalCrossEntropyLoss_5LevelHierarchy_NoMirroring; print('HXE import OK')"
+  local imports_checked=0
 
   if [[ "${MODE}" == "run" ]]; then
-    python -c "${gwdl_import}"
-    python -c "${hxe_import}"
+    if method_enabled "gwdl"; then
+      python -c "${gwdl_import}"
+      imports_checked=1
+    fi
+    if method_enabled "hxe"; then
+      python -c "${hxe_import}"
+      imports_checked=1
+    fi
+    if [[ "${imports_checked}" == "0" ]]; then
+      echo "No methods selected; skipping trainer import checks."
+    fi
     return
   fi
 
-  if ! python -c "${gwdl_import}"; then
+  if method_enabled "gwdl" && ! python -c "${gwdl_import}"; then
     echo "WARNING: GWDL trainer import failed in MODE=plan."
     echo "Install extensions explicitly with:"
     echo "+ $(quote_cmd env INSTALL_EXTENSIONS=1 MODE=plan bash "${BASH_SOURCE[0]}")"
   fi
 
-  if ! python -c "${hxe_import}"; then
+  if method_enabled "hxe" && ! python -c "${hxe_import}"; then
     echo "WARNING: HXE trainer import failed in MODE=plan."
     echo "Install extensions explicitly with:"
     echo "+ $(quote_cmd env INSTALL_EXTENSIONS=1 MODE=plan bash "${BASH_SOURCE[0]}")"
+  fi
+
+  if ! method_enabled "gwdl" && ! method_enabled "hxe"; then
+    echo "No methods selected; set METHODS=gwdl, METHODS=hxe, or METHODS=gwdl,hxe."
   fi
 }
 
@@ -205,12 +241,16 @@ main() {
     "method,trainer,train_id,train_dataset,test_dataset,fold,config,checkpoint,prediction_dir,status,notes" \
     > "${MANIFEST}"
 
-  plan_or_run_baseline \
-    "L_gwdl+ce" \
-    "nnUNetTrainerGeneralizedWassersteinDiceLoss_5LevelHierarchy_NoMirroring"
-  plan_or_run_baseline \
-    "L_hxe+seg" \
-    "nnUNetTrainerHierarchicalCrossEntropyLoss_5LevelHierarchy_NoMirroring"
+  if method_enabled "gwdl"; then
+    plan_or_run_baseline \
+      "L_gwdl" \
+      "nnUNetTrainerGeneralizedWassersteinDiceLoss_5LevelHierarchy_NoMirroring"
+  fi
+  if method_enabled "hxe"; then
+    plan_or_run_baseline \
+      "L_hxe+seg" \
+      "nnUNetTrainerHierarchicalCrossEntropyLoss_5LevelHierarchy_NoMirroring"
+  fi
 
   echo
   echo "Manifest written to ${MANIFEST}"
@@ -218,6 +258,8 @@ main() {
   echo "Test dataset: ${TEST_DATASET}"
   echo "Mode: ${MODE}"
   echo "Install extensions: ${INSTALL_EXTENSIONS}"
+  echo "Methods: ${METHODS}"
+  echo "nnUNet compile: ${nnUNet_compile}"
 }
 
 main "$@"
