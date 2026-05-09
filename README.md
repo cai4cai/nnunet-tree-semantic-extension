@@ -120,11 +120,42 @@ nnUNetv2_predict \
   -tr nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring
 ```
 
-## 8. Verify Installation
+## 8. Cross-Dataset Evaluation
 
 ```bash
-python -c "from nnunetv2.training.nnUNetTrainer.network_training.nnUNetTrainerWassersteinLoss import nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring; print('Success!')"
+bash scripts/dgx/run_cross_dataset_evaluation.sh \
+  <train_dataset_name> \
+  <test_dataset_name> \
+  <trainer> \
+  <nnunet_root>
 ```
+
+The script expects `<nnunet_root>` to contain `nnUNet_raw/` and
+`nnUNet_results/`. It writes predictions to:
+
+```text
+<nnunet_root>/nnUNet_raw/<test_dataset_name>/labelsTs_predicted_<train_dataset_id>/<trainer>/
+```
+
+and scores to:
+
+```text
+<nnunet_root>/nnUNet_results/<test_dataset_name>/<trainer>__nnUNetPlans__3d_fullres/score_<train_dataset_id>.txt
+```
+
+Use `--skip-predict` to score existing predictions without rerunning
+`nnUNetv2_predict`:
+
+```bash
+bash scripts/dgx/run_cross_dataset_evaluation.sh --skip-predict \
+  Dataset2154_mind_remap \
+  Dataset3072_mindixi_remap \
+  nnUNetTrainerBaselineLossNoMirroring \
+  /nfs/home/jwang/nnunet
+```
+
+The script refuses to overwrite an existing score file unless `OVERWRITE=1` is
+set.
 
 ## Cite this work
 
