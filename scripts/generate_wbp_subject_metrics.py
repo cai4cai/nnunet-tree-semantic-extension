@@ -59,10 +59,19 @@ TRAINER_ORDER = [
     "nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring",
 ]
 
+PRIORITY1_TRAINER_ORDER = [
+    "nnUNetTrainerGeneralizedWassersteinDiceLoss_5LevelHierarchy_NoMirroring",
+    "nnUNetTrainerHierarchicalCrossEntropyLoss_5LevelHierarchy_NoMirroring",
+]
+
+KNOWN_TRAINER_ORDER = TRAINER_ORDER + PRIORITY1_TRAINER_ORDER
+
 METHOD_LABELS = {
     "nnUNetTrainerBaselineLossNoMirroring": "L_seg",
     "nnUNetTrainerTreeWeightedCE_plus_DiceLoss_6LevelHierarchy_NoMirroring": "L_twce+seg",
     "nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring": "L_wass+seg",
+    "nnUNetTrainerGeneralizedWassersteinDiceLoss_5LevelHierarchy_NoMirroring": "L_gwdl",
+    "nnUNetTrainerHierarchicalCrossEntropyLoss_5LevelHierarchy_NoMirroring": "L_hxe+seg",
 }
 
 PLAN_SUFFIX = "__nnUNetPlans__3d_fullres"
@@ -108,7 +117,7 @@ def infer_nnunet_root(value: str | None) -> Path:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("--nnunet-root", default=None, help="Directory containing nnUNet_raw and nnUNet_results.")
     parser.add_argument("--nnunet-raw", default=None, help="Override path to nnUNet_raw.")
     parser.add_argument("--nnunet-results", default=None, help="Override path to nnUNet_results.")
@@ -134,7 +143,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--trainers",
         default=None,
-        help="Comma-separated trainer class names. Default: current WBP table trainers.",
+        help=(
+            "Comma-separated trainer class names. Default: current WBP table trainers. "
+            "After predictions exist, Priority 1 trainers can be selected explicitly: "
+            f"{', '.join(PRIORITY1_TRAINER_ORDER)}."
+        ),
     )
     parser.add_argument(
         "--workers",
@@ -258,6 +271,20 @@ def parse_metric_filter(value: str) -> set[str]:
     if not metrics:
         raise ValueError("at least one metric must be selected")
     return metrics
+
+
+def selected_trainer_order(trainer_filter: set[str] | None) -> list[str]:
+    if trainer_filter is None:
+        return list(TRAINER_ORDER)
+    unknown_trainers = sorted(trainer_filter - set(KNOWN_TRAINER_ORDER))
+    if unknown_trainers:
+        raise ValueError(
+            "unknown trainers: "
+            f"{', '.join(unknown_trainers)}. "
+            "Valid trainers are: "
+            f"{', '.join(KNOWN_TRAINER_ORDER)}"
+        )
+    return [trainer for trainer in KNOWN_TRAINER_ORDER if trainer in trainer_filter]
 
 
 def find_score_file(nnunet_results: Path, test_dataset: str, trainer: str, train_id: str) -> Path:
@@ -402,9 +429,7 @@ def write_subject_metrics(
             class_names = list(labels)
             prediction_root = dataset_dir / f"labelsTs_predicted_{train_id}"
 
-            for trainer in TRAINER_ORDER:
-                if trainer_filter is not None and trainer not in trainer_filter:
-                    continue
+            for trainer in selected_trainer_order(trainer_filter):
                 method = METHOD_LABELS[trainer]
                 prediction_dir = prediction_root / trainer
                 if not prediction_dir.exists():
