@@ -8,7 +8,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.generate_wbp_subject_metrics import output_paths, prediction_dir_from_template
+from scripts.generate_wbp_subject_metrics import output_paths, prediction_dir
 from scripts.merge_wbp_repeated_seed_metrics import merge_repeated_seed_metrics
 
 
@@ -55,30 +55,15 @@ def test_seed_label_changes_metric_output_names(tmp_path):
     assert seed_validation.name == "wbp_subject_metric_validation_seed_0.csv"
 
 
-def test_prediction_folder_template_uses_seed_train_and_trainer(tmp_path):
+def test_prediction_dir_uses_train_and_trainer(tmp_path):
     dataset_dir = tmp_path / "Dataset2154_mind_remap"
-    prediction_dir = prediction_dir_from_template(
-        dataset_dir=dataset_dir,
-        template="labelsTs_predicted_{train_id}_seed_{seed}/{trainer}",
+    pred_dir = prediction_dir(
+        dataset_dir,
         train_id="2154",
-        train_dataset="Dataset2154_mind_remap",
-        seed_label="0",
         trainer="nnUNetTrainerBaselineLossNoMirroring",
     )
 
-    assert prediction_dir == dataset_dir / "labelsTs_predicted_2154_seed_0" / "nnUNetTrainerBaselineLossNoMirroring"
-
-
-def test_prediction_folder_template_rejects_unknown_field(tmp_path):
-    with pytest.raises(ValueError, match="unknown prediction folder template field"):
-        prediction_dir_from_template(
-            dataset_dir=tmp_path,
-            template="labelsTs_predicted_{unknown}",
-            train_id="2154",
-            train_dataset="Dataset2154_mind_remap",
-            seed_label="0",
-            trainer="nnUNetTrainerBaselineLossNoMirroring",
-        )
+    assert pred_dir == dataset_dir / "labelsTs_predicted_2154" / "nnUNetTrainerBaselineLossNoMirroring"
 
 
 def test_merge_repeated_seed_metrics_writes_complete_rows(tmp_path):

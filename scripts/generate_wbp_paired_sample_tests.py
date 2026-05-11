@@ -14,19 +14,16 @@ import numpy as np
 from scipy import stats
 
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+OUTPUT_CSV = REPO_ROOT / "outputs" / "wbp_paired_sample_tests.csv"
+
 TRAIN_DATASETS = ["MB59", "AOMIC", "IXI"]
-TEST_DATASETS = ["IXI", "MB42", "AOMIC"]
+TEST_DATASETS = ["MB42", "AOMIC", "IXI"]
 PRIMARY_METRICS = ["Dice", "NSD", "Dice_small", "NSD_small"]
 PRIMARY_COMPARISONS = [
     ("L_wass+seg", "L_seg"),
     ("L_twce+seg", "L_seg"),
 ]
-
-METHOD_LATEX = {
-    "L_seg": r"$\loss_{seg}$",
-    "L_twce+seg": r"$\loss_{twce+seg}$",
-    "L_wass+seg": r"$\loss_{wass+seg}$",
-}
 
 CSV_FIELDS = [
     "comparison",
@@ -69,8 +66,6 @@ class PairedValues:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--subject-metrics", default="outputs/wbp_subject_metrics.csv")
-    parser.add_argument("--output-csv", default="outputs/wbp_paired_sample_tests.csv")
-    parser.add_argument("--output-tex", default=None)
     parser.add_argument(
         "--seed",
         default="all",
@@ -245,92 +240,12 @@ def write_csv(path: Path, rows: list[dict[str, str]]) -> None:
         writer.writerows(rows)
 
 
-def latex_escape(value: str) -> str:
-    replacements = {
-        "\\": r"\textbackslash{}",
-        "&": r"\&",
-        "%": r"\%",
-        "$": r"\$",
-        "#": r"\#",
-        "_": r"\_",
-        "{": r"\{",
-        "}": r"\}",
-    }
-    return "".join(replacements.get(char, char) for char in value)
-
-
-def format_p_value(value: str) -> str:
-    p_value = float(value)
-    if not math.isfinite(p_value):
-        return "nan"
-    if p_value < 0.001:
-        return r"\(<0.001\)"
-    return f"{p_value:.3f}"
-
-
-def format_comparison_for_latex(value: str) -> str:
-    proposed_method, comparator_method = value.split(" vs ")
-    return f"{METHOD_LATEX[proposed_method]} vs {METHOD_LATEX[comparator_method]}"
-
-
-def write_latex(path: Path, rows: list[dict[str, str]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [
-        r"\begin{table}[t]",
-        r"\centering",
-        r"\caption{Paired-sample WBP statistical tests on matched test subjects. Raw p-values come from two-sided paired t-tests; adjusted p-values use Holm-Bonferroni correction across all predefined WBP headline comparisons.}",
-        r"\label{tab:wbp_paired_sample_tests}",
-        r"\small",
-        r"\begin{tabular}{llllrrrrr}",
-        r"\toprule",
-        r"Comparison & Train & Test & Metric & $n$ & Mean $\Delta$ & Median $\Delta$ & Raw $p$ & Holm $p$ \\",
-        r"\midrule",
-    ]
-    for row in rows:
-        marker = row["significance_marker"]
-        holm_p = format_p_value(row["p_value_holm"])
-        if marker:
-            holm_p = f"{holm_p}{marker}"
-        lines.append(
-            " & ".join(
-                [
-                    format_comparison_for_latex(row["comparison"]),
-                    latex_escape(row["train_dataset"]),
-                    latex_escape(row["test_dataset"]),
-                    latex_escape(row["metric"]),
-                    row["n_subjects"],
-                    f"{float(row['mean_difference']):.4f}",
-                    f"{float(row['median_difference']):.4f}",
-                    format_p_value(row["p_value_raw"]),
-                    holm_p,
-                ]
-            )
-            + r" \\"
-        )
-    lines.extend(
-        [
-            r"\bottomrule",
-            r"\end{tabular}",
-            r"\vspace{0.5em}",
-            r"\parbox{\linewidth}{\footnotesize $\Delta$ is proposed method minus comparator. Significance markers use Holm-adjusted p-values: * $p<0.05$, ** $p<0.01$, *** $p<0.001$.}",
-            r"\end{table}",
-            "",
-        ]
-    )
-    path.write_text("\n".join(lines), encoding="utf-8")
-
-
 def main() -> None:
     args = parse_args()
     subject_rows = load_subject_metrics(Path(args.subject_metrics).expanduser())
     rows = generate_test_rows(subject_rows, args.seed)
-    output_csv = Path(args.output_csv).expanduser()
-    write_csv(output_csv, rows)
-    print(f"wrote {output_csv}")
-    if args.output_tex:
-        output_tex = Path(args.output_tex).expanduser()
-        write_latex(output_tex, rows)
-        print(f"wrote {output_tex}")
+    write_csv(OUTPUT_CSV, rows)
+    print(f"wrote {OUTPUT_CSV}")
     print("done")
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate WBP paper assets from nnU-Net outputs.
+"""Generate WBP paper assets from files staged under outputs/.
 
 This script replaces the WBP parts of the exploratory notebooks:
 
@@ -14,9 +14,10 @@ HSI tables and figures are intentionally left untouched.
 from __future__ import annotations
 
 import argparse
+import csv
 import importlib
 import json
-import os
+import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -79,9 +80,9 @@ TRAIN_LABELS = {
 }
 
 TEST_LABELS = {
-    "Dataset2154_mind_remap": "IXI",
-    "Dataset3062_mindaomic_remap": "MB42",
-    "Dataset3072_mindixi_remap": "AOMIC",
+    "Dataset2154_mind_remap": "MB42",
+    "Dataset3062_mindaomic_remap": "AOMIC",
+    "Dataset3072_mindixi_remap": "IXI",
 }
 
 TRAIN_ORDER = ["MB59", "AOMIC", "IXI"]
@@ -89,17 +90,29 @@ TEST_ORDER = ["MB42", "AOMIC", "IXI"]
 
 TRAINERS = {
     "nnUNetTrainerBaselineLossNoMirroring": r"$\loss_{seg}$",
+    "nnUNetTrainerGeneralizedWassersteinDiceLoss_5LevelHierarchy_NoMirroring": r"$\loss_{gwdl}$",
     "nnUNetTrainerTreeWeightedCE_plus_DiceLoss_6LevelHierarchy_NoMirroring": r"$\loss_{twce+seg}$",
     "nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring": r"$\loss_{wass+seg}$",
 }
 
+METHOD_LATEX = {
+    "L_seg": r"$\loss_{seg}$",
+    "L_twce+seg": r"$\loss_{twce+seg}$",
+    "L_wass+seg": r"$\loss_{wass+seg}$",
+}
+
 TRAINER_ORDER = [
     "nnUNetTrainerBaselineLossNoMirroring",
+    "nnUNetTrainerGeneralizedWassersteinDiceLoss_5LevelHierarchy_NoMirroring",
     "nnUNetTrainerTreeWeightedCE_plus_DiceLoss_6LevelHierarchy_NoMirroring",
     "nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring",
 ]
 
 PLAN_SUFFIX = "__nnUNetPlans__3d_fullres"
+INPUT_ROOT = REPO_ROOT / "outputs" / "wbp_paper_assets"
+PAIRED_TESTS_CSV = REPO_ROOT / "outputs" / "wbp_paired_sample_tests.csv"
+CASE_ID = "mindaomic_0172"
+SLICE_IDX = 83
 
 SMALL_CLASS_NAMES = [
     "5th-Ventricle",
@@ -131,6 +144,7 @@ CONFUSION_CLASS_NAMES = [
 
 @dataclass(frozen=True)
 class Paths:
+    input_root: Path
     nnunet_raw: Path
     nnunet_results: Path
     paper_root: Path
@@ -144,50 +158,12 @@ class ScoreRow(TypedDict):
     score: float
 
 
-def existing_path(value: str | None) -> Path | None:
-    if not value:
-        return None
-    path = Path(value).expanduser()
-    return path if path.exists() else None
-
-
-def infer_nnunet_root(value: str | None) -> Path:
-    candidates = [
-        existing_path(value),
-        existing_path(os.environ.get("NNUNET_ROOT")),
-        existing_path(os.environ.get("nnUNet_root")),
-        existing_path(str(Path.cwd())),
-        existing_path("/nfs/home/jwang/nnunet"),
-        existing_path("/home/jwang/nnunet"),
-    ]
-    for candidate in candidates:
-        if candidate and (candidate / "nnUNet_raw").exists() and (candidate / "nnUNet_results").exists():
-            return candidate
-    if value:
-        return Path(value).expanduser()
-    return Path("/nfs/home/jwang/nnunet")
-
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--nnunet-root",
-        default=None,
-        help="Directory containing nnUNet_raw and nnUNet_results.",
-    )
-    parser.add_argument("--nnunet-raw", default=None, help="Override path to nnUNet_raw.")
-    parser.add_argument("--nnunet-results", default=None, help="Override path to nnUNet_results.")
     parser.add_argument(
         "--paper-root",
         default="/home/jwang/Frontiers-in-AI",
         help="Root of the Frontiers-in-AI paper repository.",
-    )
-    parser.add_argument("--case-id", default="mindaomic_0172", help="AOMIC test case used for qualitative WBP panels.")
-    parser.add_argument("--slice-idx", type=int, default=83, help="Axial slice index for qualitative WBP panels.")
-    parser.add_argument(
-        "--skip-missing",
-        action="store_true",
-        help="Generate every available asset and warn instead of failing when an input is missing.",
     )
     parser.add_argument("--tables-only", action="store_true", help="Regenerate only the WBP LaTeX table.")
     parser.add_argument("--figures-only", action="store_true", help="Regenerate only the WBP figures.")
@@ -198,23 +174,12 @@ def parse_args() -> argparse.Namespace:
 
 
 def resolve_paths(args: argparse.Namespace) -> Paths:
-    root = infer_nnunet_root(args.nnunet_root)
-    nnunet_raw = (
-        Path(args.nnunet_raw).expanduser()
-        if args.nnunet_raw
-        else Path(os.environ.get("nnUNet_raw") or root / "nnUNet_raw").expanduser()
-    )
-    nnunet_results = (
-        Path(args.nnunet_results).expanduser()
-        if args.nnunet_results
-        else Path(os.environ.get("nnUNet_results") or root / "nnUNet_results").expanduser()
-    )
     paper_root = Path(args.paper_root).expanduser()
     figure_root = paper_root / "figures"
     table_dir = paper_root / "table"
     table_dir.mkdir(parents=True, exist_ok=True)
     figure_root.mkdir(parents=True, exist_ok=True)
-    return Paths(nnunet_raw, nnunet_results, paper_root, figure_root, table_dir)
+    return Paths(INPUT_ROOT, INPUT_ROOT / "nnUNet_raw", INPUT_ROOT / "nnUNet_results", paper_root, figure_root, table_dir)
 
 
 def require(path: Path, skip_missing: bool) -> bool:
@@ -276,25 +241,19 @@ def collect_wbp_results(paths: Paths) -> dict[tuple[str, str, str], dict[str, fl
     small_classes = set(SMALL_CLASS_NAMES)
 
     for train_id, train_dataset in DATASETS.items():
-        score_files = sorted(paths.nnunet_results.rglob(f"score_{train_id}.txt"))
-        for score_file in score_files:
-            try:
-                test_dataset = score_file.parts[-3]
-                trainer = score_file.parts[-2].removesuffix(PLAN_SUFFIX)
-            except IndexError:
-                continue
-            if trainer not in TRAINERS:
-                continue
-            if train_dataset not in TRAIN_LABELS or test_dataset not in TEST_LABELS:
-                continue
-
-            scores = read_score_file(score_file)
-            rows[(TRAIN_LABELS[train_dataset], TRAINERS[trainer], TEST_LABELS[test_dataset])] = {
-                "dice": mean_score(scores, "dice"),
-                "nsd": mean_score(scores, "surface_dice_3"),
-                "sdice": mean_score(scores, "dice", small_classes),
-                "snsd": mean_score(scores, "surface_dice_3", small_classes),
-            }
+        train_label = TRAIN_LABELS[train_dataset]
+        for test_dataset, test_label in TEST_LABELS.items():
+            for trainer in TRAINER_ORDER:
+                score_file = paths.nnunet_results / test_dataset / f"{trainer}{PLAN_SUFFIX}" / f"score_{train_id}.txt"
+                if not score_file.exists():
+                    continue
+                scores = read_score_file(score_file)
+                rows[(train_label, TRAINERS[trainer], test_label)] = {
+                    "dice": mean_score(scores, "dice"),
+                    "nsd": mean_score(scores, "surface_dice_3"),
+                    "sdice": mean_score(scores, "dice", small_classes),
+                    "snsd": mean_score(scores, "surface_dice_3", small_classes),
+                }
 
     return rows
 
@@ -365,7 +324,7 @@ def write_latex_tabular(paths: Paths, rows: dict[tuple[str, str, str], dict[str,
             trainer = TRAINERS[trainer_key]
             values = " & ".join(cells[(train, trainer)])
             if trainer_index == 0:
-                lines.append(rf"\multirow{{3}}{{*}}{{{train}}} & {trainer} & {values} \\")
+                lines.append(rf"\multirow{{{len(TRAINER_ORDER)}}}{{*}}{{{train}}} & {trainer} & {values} \\")
             else:
                 lines.append(rf"& {trainer} & {values} \\")
 
@@ -376,6 +335,65 @@ def write_latex_tabular(paths: Paths, rows: dict[tuple[str, str, str], dict[str,
             "",
         ]
     )
+    output_path.write_text("\n".join(lines), encoding="utf-8")
+    return output_path
+
+
+def latex_escape(value: str) -> str:
+    replacements = {
+        "\\": r"\textbackslash{}",
+        "&": r"\&",
+        "%": r"\%",
+        "$": r"\$",
+        "#": r"\#",
+        "_": r"\_",
+        "{": r"\{",
+        "}": r"\}",
+    }
+    return "".join(replacements.get(char, char) for char in value)
+
+
+def load_csv_rows(path: Path) -> list[dict[str, str]]:
+    with path.open("r", newline="", encoding="utf-8") as f:
+        return [{key.strip(): value.strip() for key, value in row.items()} for row in csv.DictReader(f)]
+
+
+def format_comparison_for_latex(value: str) -> str:
+    proposed_method, comparator_method = value.split(" vs ")
+    return f"{METHOD_LATEX[proposed_method]} vs {METHOD_LATEX[comparator_method]}"
+
+
+def format_significance(value: str) -> str:
+    p_value = float(value)
+    if not math.isfinite(p_value):
+        return "ns"
+    return "*" if p_value < 0.05 else "ns"
+
+
+def write_paired_sample_tests_latex(paths: Paths, csv_path: Path = PAIRED_TESTS_CSV) -> Path:
+    output_path = paths.table_dir / "wbp_paired_sample_tests.tex"
+    rows = load_csv_rows(csv_path)
+    lines: list[str] = []
+
+    for row in rows:
+        lines.append(
+            " & ".join(
+                [
+                    format_comparison_for_latex(row["comparison"]),
+                    latex_escape(row["train_dataset"]),
+                    latex_escape(row["test_dataset"]),
+                    latex_escape(row["metric"]),
+                    row["n_subjects"],
+                    f"{float(row['mean_difference']):.4f}",
+                    f"{float(row['median_difference']):.4f}",
+                    format_significance(row["p_value_raw"]),
+                    format_significance(row["p_value_holm"]),
+                ]
+            )
+            + r" \\"
+        )
+
+    lines.extend([r"\bottomrule", ""])
     output_path.write_text("\n".join(lines), encoding="utf-8")
     return output_path
 
@@ -536,19 +554,22 @@ def generate_confusion_matrices(paths: Paths, skip_missing: bool) -> None:
 def main() -> None:
     args = parse_args()
     paths = resolve_paths(args)
+    skip_missing = False
 
-    print(f"nnUNet_raw:     {paths.nnunet_raw}")
-    print(f"nnUNet_results: {paths.nnunet_results}")
-    print(f"paper root:     {paths.paper_root}")
+    print(f"input root: {paths.input_root}")
+    print(f"paper root: {paths.paper_root}")
 
-    if not args.figures_only and require(paths.nnunet_results, args.skip_missing):
+    if not args.figures_only and require(paths.nnunet_results, skip_missing):
         tabular_path = write_latex_tabular(paths, collect_wbp_results(paths))
         print(f"wrote {tabular_path}")
+        if require(PAIRED_TESTS_CSV, skip_missing):
+            paired_tests_path = write_paired_sample_tests_latex(paths)
+            print(f"wrote {paired_tests_path}")
 
     if not args.tables_only:
-        generate_ground_truth(paths, args.case_id, args.slice_idx, args.skip_missing)
-        generate_predictions(paths, args.case_id, args.slice_idx, args.skip_missing)
-        generate_confusion_matrices(paths, args.skip_missing)
+        generate_ground_truth(paths, CASE_ID, SLICE_IDX, skip_missing)
+        generate_predictions(paths, CASE_ID, SLICE_IDX, skip_missing)
+        generate_confusion_matrices(paths, skip_missing)
     print("done")
 
 

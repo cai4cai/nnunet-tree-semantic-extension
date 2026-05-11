@@ -9,6 +9,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.generate_wbp_paired_sample_tests import (
+    TEST_DATASETS,
     generate_test_rows,
     holm_adjust,
     load_subject_metrics,
@@ -110,7 +111,7 @@ def test_paired_sample_rows_include_holm_adjustment(tmp_path):
     first = rows[0]
     assert first["comparison"] == "L_wass+seg vs L_seg"
     assert first["train_dataset"] == "MB59"
-    assert first["test_dataset"] == "IXI"
+    assert first["test_dataset"] == TEST_DATASETS[0]
     assert first["metric"] == "Dice"
     assert first["n_subjects"] == "3"
     assert float(first["mean_difference"]) == pytest.approx(0.02)

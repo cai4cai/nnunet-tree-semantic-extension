@@ -62,7 +62,7 @@ def test_original_nsd_uses_deepmind_surface_distance_with_fixed_spacing(monkeypa
     reference = np.array([[[1, 0], [0, 0]]])
     prediction = np.array([[[1, 0], [0, 0]]])
 
-    value = subject_metrics.normalised_surface_dice(reference, prediction, label=1, spacing=(9.0, 9.0, 9.0), tolerance=3.0)
+    value = subject_metrics.normalised_surface_dice(reference, prediction, label=1, tolerance=3.0)
 
     assert value == 0.75
     assert calls["spacing"] == [1.5, 1.5, 1.5]
@@ -80,6 +80,8 @@ def test_compute_subject_metric_rows_returns_deterministic_subject_and_class_row
         return segmentations[path.name]
 
     monkeypatch.setattr(subject_metrics, "load_segmentation", fake_load_segmentation)
+    monkeypatch.setattr(subject_metrics, "compute_surface_distances", lambda reference, prediction, spacing: {})
+    monkeypatch.setattr(subject_metrics, "compute_surface_dice_at_tolerance", lambda surface_distances, tolerance: 0.75)
 
     subject_rows, class_rows = subject_metrics.compute_subject_metric_rows(
         subject_id="case-001",
@@ -88,15 +90,17 @@ def test_compute_subject_metric_rows_returns_deterministic_subject_and_class_row
         labels={"class-a": 1, "class-b": 2},
         small_classes={"class-b"},
         tolerance=3.0,
-        compute_dice=True,
-        compute_nsd=False,
     )
 
     assert subject_rows == [
         ("Dice", pytest.approx(2 / (3 + 1e-6))),
+        ("NSD", 0.75),
         ("Dice_small", pytest.approx(2 / (3 + 1e-6))),
+        ("NSD_small", 0.75),
     ]
     assert class_rows == [
         ("class-a", "Dice", pytest.approx(2 / (3 + 1e-6))),
+        ("class-a", "NSD", 0.75),
         ("class-b", "Dice", pytest.approx(2 / (3 + 1e-6))),
+        ("class-b", "NSD", 0.75),
     ]
