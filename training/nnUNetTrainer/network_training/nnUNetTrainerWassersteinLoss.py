@@ -13,8 +13,10 @@
 #    limitations under the License.
 import json
 import os
+import random
 
 import numpy as np
+import torch
 
 from nnunetv2.training.hierarchy.config import Reader
 from nnunetv2.training.hierarchy.utils.utils import json_to_edge_list, assign_weight_to_level, load_json
@@ -27,7 +29,24 @@ from nnunetv2.training.nnUNetTrainer.variants.data_augmentation.nnUNetTrainerNoM
 from nnunetv2.training.nnUNetTrainer.variants.training_length.nnUNetTrainer_Xepochs_NoMirroring import nnUNetTrainer_2000epochs_NoMirroring, nnUNetTrainer_4000epochs_NoMirroring
 
 
+def _seed_from_environment():
+    value = os.environ.get("NNUNET_RANDOM_SEED") or os.environ.get("NNUNET_SEED")
+    if value is None:
+        return
+    seed = int(value)
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    print(f"Using NNUNET_RANDOM_SEED={seed}")
+
+
 class nnUNetTrainerWassersteinLoss(nnUNetTrainer):
+    def __init__(self, *args, **kwargs):
+        _seed_from_environment()
+        super().__init__(*args, **kwargs)
+
     def _build_loss(self):
         if self.label_manager.has_regions:
             base_loss = DC_and_BCE_loss({},

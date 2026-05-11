@@ -71,7 +71,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--subject-metrics", default="outputs/wbp_subject_metrics.csv")
     parser.add_argument("--output-csv", default="outputs/wbp_paired_sample_tests.csv")
     parser.add_argument("--output-tex", default=None)
-    parser.add_argument("--seed", default="single")
+    parser.add_argument(
+        "--seed",
+        default="all",
+        help="Seed label to analyse. Use 'all' to pair every subject within every seed.",
+    )
     return parser.parse_args()
 
 
@@ -114,14 +118,15 @@ def paired_values(
         if (
             row.train_dataset != train_dataset
             or row.test_dataset != test_dataset
-            or row.seed != seed
             or row.metric != metric
+            or (seed != "all" and row.seed != seed)
         ):
             continue
+        pair_id = f"{row.seed}:{row.subject_id}" if seed == "all" else row.subject_id
         if row.method == proposed_method:
-            proposed[row.subject_id] = row.value
+            proposed[pair_id] = row.value
         elif row.method == comparator_method:
-            comparator[row.subject_id] = row.value
+            comparator[pair_id] = row.value
 
     if not proposed or not comparator:
         raise ValueError(
@@ -170,6 +175,10 @@ def holm_adjust(p_values: Iterable[float]) -> list[float]:
 def significance_marker(p_value: float) -> str:
     if not math.isfinite(p_value) or p_value >= 0.05:
         return ""
+    if p_value < 0.001:
+        return "***"
+    if p_value < 0.01:
+        return "**"
     return "*"
 
 
@@ -259,10 +268,6 @@ def format_p_value(value: str) -> str:
     return f"{p_value:.3f}"
 
 
-def format_significance(value: str) -> str:
-    return significance_marker(float(value)) or "ns"
-
-
 def format_comparison_for_latex(value: str) -> str:
     proposed_method, comparator_method = value.split(" vs ")
     return f"{METHOD_LATEX[proposed_method]} vs {METHOD_LATEX[comparator_method]}"
@@ -270,8 +275,22 @@ def format_comparison_for_latex(value: str) -> str:
 
 def write_latex(path: Path, rows: list[dict[str, str]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    lines = []
+    lines = [
+        r"\begin{table}[t]",
+        r"\centering",
+        r"\caption{Paired-sample WBP statistical tests on matched test subjects. Raw p-values come from two-sided paired t-tests; adjusted p-values use Holm-Bonferroni correction across all predefined WBP headline comparisons.}",
+        r"\label{tab:wbp_paired_sample_tests}",
+        r"\small",
+        r"\begin{tabular}{llllrrrrr}",
+        r"\toprule",
+        r"Comparison & Train & Test & Metric & $n$ & Mean $\Delta$ & Median $\Delta$ & Raw $p$ & Holm $p$ \\",
+        r"\midrule",
+    ]
     for row in rows:
+        marker = row["significance_marker"]
+        holm_p = format_p_value(row["p_value_holm"])
+        if marker:
+            holm_p = f"{holm_p}{marker}"
         lines.append(
             " & ".join(
                 [
@@ -282,13 +301,22 @@ def write_latex(path: Path, rows: list[dict[str, str]]) -> None:
                     row["n_subjects"],
                     f"{float(row['mean_difference']):.4f}",
                     f"{float(row['median_difference']):.4f}",
-                    format_significance(row["p_value_raw"]),
-                    format_significance(row["p_value_holm"]),
+                    format_p_value(row["p_value_raw"]),
+                    holm_p,
                 ]
             )
             + r" \\"
         )
-    lines.extend([r"\bottomrule", ""])
+    lines.extend(
+        [
+            r"\bottomrule",
+            r"\end{tabular}",
+            r"\vspace{0.5em}",
+            r"\parbox{\linewidth}{\footnotesize $\Delta$ is proposed method minus comparator. Significance markers use Holm-adjusted p-values: * $p<0.05$, ** $p<0.01$, *** $p<0.001$.}",
+            r"\end{table}",
+            "",
+        ]
+    )
     path.write_text("\n".join(lines), encoding="utf-8")
 
 

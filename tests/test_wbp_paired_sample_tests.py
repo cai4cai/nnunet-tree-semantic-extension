@@ -32,12 +32,13 @@ def metric_row(
     train_dataset: str = "MB59",
     test_dataset: str = "IXI",
     metric: str = "Dice",
+    seed: str = "single",
 ) -> dict[str, str]:
     return {
         "train_dataset": train_dataset,
         "test_dataset": test_dataset,
         "subject_id": subject_id,
-        "seed": "single",
+        "seed": seed,
         "method": method,
         "metric": metric,
         "value": str(value),
@@ -63,6 +64,17 @@ def full_primary_rows() -> list[dict[str, str]]:
     return rows
 
 
+def full_repeated_seed_rows() -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for seed, seed_offset in [("0", 0.0), ("1", 0.001)]:
+        for row in full_primary_rows():
+            repeated_row = dict(row)
+            repeated_row["seed"] = seed
+            repeated_row["value"] = str(float(repeated_row["value"]) + seed_offset)
+            rows.append(repeated_row)
+    return rows
+
+
 def test_paired_values_requires_identical_subjects(tmp_path):
     csv_path = tmp_path / "metrics.csv"
     write_subject_csv(
@@ -83,8 +95,8 @@ def test_holm_adjustment_is_monotonic():
 
 
 def test_significance_marker_uses_adjusted_p_value():
-    assert significance_marker(0.0009) == "*"
-    assert significance_marker(0.009) == "*"
+    assert significance_marker(0.0009) == "***"
+    assert significance_marker(0.009) == "**"
     assert significance_marker(0.04) == "*"
     assert significance_marker(0.06) == ""
 
@@ -108,15 +120,13 @@ def test_paired_sample_rows_include_holm_adjustment(tmp_path):
     assert first["p_value_holm"] != ""
 
 
-def test_latex_rows_do_not_include_correction_family_column(tmp_path):
-    from scripts.generate_wbp_paired_sample_tests import write_latex
-
+def test_paired_sample_rows_use_subject_and_seed_pairs(tmp_path):
     csv_path = tmp_path / "metrics.csv"
-    write_subject_csv(csv_path, full_primary_rows())
-    rows = generate_test_rows(load_subject_metrics(csv_path), "single")
-    tex_path = tmp_path / "table.tex"
-    write_latex(tex_path, rows[:1])
+    write_subject_csv(csv_path, full_repeated_seed_rows())
+    rows = generate_test_rows(load_subject_metrics(csv_path), "all")
 
-    line = tex_path.read_text(encoding="utf-8").splitlines()[0]
-    assert line.count("&") == 8
-    assert not line.rstrip().endswith("& 72 \\\\")
+    assert len(rows) == 72
+    first = rows[0]
+    assert first["comparison"] == "L_wass+seg vs L_seg"
+    assert first["n_subjects"] == "6"
+    assert float(first["mean_difference"]) == pytest.approx(0.02)
