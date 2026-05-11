@@ -5,14 +5,21 @@ import os
 from pathlib import Path
 import shutil
 from functools import partial
+from multiprocessing import Pool
 
 import numpy as np
 import nibabel as nib
 import pandas as pd
 from tqdm import tqdm
-from p_tqdm import p_map
 # package from: https://github.com/deepmind/surface-distance
 from surface_distance import compute_surface_distances, compute_surface_dice_at_tolerance
+
+
+def metric_map(function, subjects, num_cpus=8, disable=True):
+    if num_cpus and num_cpus > 1:
+        with Pool(processes=num_cpus) as pool:
+            return list(tqdm(pool.imap(function, subjects), total=len(subjects), disable=disable))
+    return [function(subject) for subject in tqdm(subjects, disable=disable)]
 
 
 def dice_score(y_true, y_pred):
@@ -67,9 +74,8 @@ if __name__ == "__main__":
 
     subjects = [x.stem.split(".")[0] for x in gt_dir.glob("*.nii.gz")]
 
-    # Use multiple threads to calculate the metrics
-    res = p_map(partial(calc_metrics, gt_dir=gt_dir, pred_dir=pred_dir,
-                        class_map=class_map), subjects, num_cpus=8, disable=True)
+    res = metric_map(partial(calc_metrics, gt_dir=gt_dir, pred_dir=pred_dir,
+                             class_map=class_map), subjects, num_cpus=8, disable=True)
     res = pd.DataFrame(res)
 
     for metric in ["dice", "surface_dice_3"]:
