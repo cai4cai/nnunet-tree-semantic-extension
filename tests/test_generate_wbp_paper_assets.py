@@ -58,6 +58,85 @@ def test_wbp_table_multirow_matches_number_of_losses(tmp_path):
     assert rf"\multirow{{{len(assets.TRAINER_ORDER)}}}{{*}}{{MB59}}" in output_path.read_text(encoding="utf-8")
 
 
+def test_wbp_table_adds_holm_markers_from_paired_sample_l1_table(tmp_path):
+    rows = {}
+    for train in assets.TRAIN_ORDER:
+        for trainer_key in assets.TRAINER_ORDER:
+            trainer = assets.TRAINERS[trainer_key]
+            for test in assets.TEST_ORDER:
+                rows[(train, trainer, test)] = {
+                    "dice": 70.0,
+                    "nsd": 80.0,
+                    "sdice": 50.0,
+                    "snsd": 60.0,
+                }
+
+    marker_csv = tmp_path / "wbp_paired_sample_tests.csv"
+    with marker_csv.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(
+            f,
+            fieldnames=[
+                "comparison",
+                "train_dataset",
+                "test_dataset",
+                "metric",
+                "n_subjects",
+                "mean_difference",
+                "median_difference",
+                "test_statistic",
+                "p_value_raw",
+                "p_value_holm",
+                "correction_family_size",
+                "significance_marker",
+            ],
+        )
+        writer.writeheader()
+        writer.writerows(
+            [
+                {
+                    "comparison": "L_wass+seg vs L_seg",
+                    "train_dataset": "MB59",
+                    "test_dataset": "AOMIC",
+                    "metric": "NSD",
+                    "n_subjects": "46",
+                    "mean_difference": "0.01",
+                    "median_difference": "0.01",
+                    "test_statistic": "4.0",
+                    "p_value_raw": "0.001",
+                    "p_value_holm": "0.02",
+                    "correction_family_size": "72",
+                    "significance_marker": "*",
+                },
+                {
+                    "comparison": "L_twce+seg vs L_seg",
+                    "train_dataset": "MB59",
+                    "test_dataset": "MB42",
+                    "metric": "Dice",
+                    "n_subjects": "42",
+                    "mean_difference": "0.01",
+                    "median_difference": "0.01",
+                    "test_statistic": "4.0",
+                    "p_value_raw": "0.001",
+                    "p_value_holm": "0.20",
+                    "correction_family_size": "72",
+                    "significance_marker": "",
+                },
+            ]
+        )
+
+    output_path = assets.write_latex_tabular(
+        assets.Paths(tmp_path, tmp_path, tmp_path, tmp_path, tmp_path, tmp_path),
+        rows,
+        marker_csv,
+    )
+    table = output_path.read_text(encoding="utf-8")
+
+    assert r"$\loss_{wass+seg}$ & \textbf{70.0} & \textbf{70.0}" in table
+    assert r"\textbf{80.0}\textsuperscript{*}" in table
+    assert r"\textbf{80.0}\textsuperscript{*} & \textbf{80.0}" in table
+    assert r"\textbf{70.0}\textsuperscript" not in table
+
+
 def test_paired_sample_csv_is_rendered_as_longtable_body(tmp_path):
     csv_path = tmp_path / "wbp_paired_sample_tests.csv"
     with csv_path.open("w", newline="", encoding="utf-8") as f:

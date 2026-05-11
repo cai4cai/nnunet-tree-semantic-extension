@@ -101,6 +101,14 @@ METHOD_LATEX = {
     "L_wass+seg": r"$\loss_{wass+seg}$",
 }
 
+WBP_TABLE_METRICS = ["dice", "nsd", "sdice", "snsd"]
+PAIRED_TEST_METRICS = {
+    "dice": "Dice",
+    "nsd": "NSD",
+    "sdice": "Dice_small",
+    "snsd": "NSD_small",
+}
+
 TRAINER_ORDER = [
     "nnUNetTrainerBaselineLossNoMirroring",
     "nnUNetTrainerGeneralizedWassersteinDiceLoss_5LevelHierarchy_NoMirroring",
@@ -272,15 +280,57 @@ def best_mask(values: list[str]) -> list[bool]:
     return [value == best for value in parsed]
 
 
-def build_table_cells(rows: dict[tuple[str, str, str], dict[str, float]]) -> dict[tuple[str, str], list[str]]:
-    metrics = ["dice", "nsd", "sdice", "snsd"]
+def load_wbp_table_markers(csv_path: Path) -> dict[tuple[str, str, str, str], str]:
+    markers: dict[tuple[str, str, str, str], str] = {}
+    if not csv_path.exists():
+        return markers
+
+    for row in load_csv_rows(csv_path):
+        marker = format_significance(row["p_value_holm"])
+        if marker == "ns":
+            continue
+        proposed_method, comparator_method = row["comparison"].split(" vs ")
+        if comparator_method != "L_seg" or proposed_method not in METHOD_LATEX:
+            continue
+        markers[
+            (
+                row["train_dataset"],
+                METHOD_LATEX[proposed_method],
+                row["test_dataset"],
+                row["metric"],
+            )
+        ] = marker
+    return markers
+
+
+def add_wbp_table_markers(
+    cells: dict[tuple[str, str], list[str]],
+    markers: dict[tuple[str, str, str, str], str],
+) -> None:
+    for train in TRAIN_ORDER:
+        for trainer_key in TRAINER_ORDER:
+            trainer = TRAINERS[trainer_key]
+            for metric_index, metric in enumerate(WBP_TABLE_METRICS):
+                for test_index, test in enumerate(TEST_ORDER):
+                    marker = markers.get((train, trainer, test, PAIRED_TEST_METRICS[metric]))
+                    if not marker:
+                        continue
+                    col = metric_index * (len(TEST_ORDER) + 1) + test_index
+                    if cells[(train, trainer)][col] != "--":
+                        cells[(train, trainer)][col] += rf"\textsuperscript{{{marker}}}"
+
+
+def build_table_cells(
+    rows: dict[tuple[str, str, str], dict[str, float]],
+    markers: dict[tuple[str, str, str, str], str] | None = None,
+) -> dict[tuple[str, str], list[str]]:
     cells: dict[tuple[str, str], list[str]] = {}
 
     for train in TRAIN_ORDER:
         for trainer_key in TRAINER_ORDER:
             trainer = TRAINERS[trainer_key]
             row: list[str] = []
-            for metric in metrics:
+            for metric in WBP_TABLE_METRICS:
                 values = [rows.get((train, trainer, test), {}).get(metric, float("nan")) for test in TEST_ORDER]
                 values.append(float(np.nanmean(values)) if not all(np.isnan(values)) else float("nan"))
                 row.extend(format_number(value) for value in values)
@@ -293,11 +343,19 @@ def build_table_cells(rows: dict[tuple[str, str, str], dict[str, float]]) -> dic
                     value = cells[(train, TRAINERS[trainer_key])][col]
                     cells[(train, TRAINERS[trainer_key])][col] = rf"\textbf{{{value}}}"
 
+    if markers:
+        add_wbp_table_markers(cells, markers)
+
     return cells
 
 
-def write_latex_tabular(paths: Paths, rows: dict[tuple[str, str, str], dict[str, float]]) -> Path:
-    cells = build_table_cells(rows)
+def write_latex_tabular(
+    paths: Paths,
+    rows: dict[tuple[str, str, str], dict[str, float]],
+    marker_csv_path: Path | None = None,
+) -> Path:
+    markers = load_wbp_table_markers(marker_csv_path) if marker_csv_path is not None else None
+    cells = build_table_cells(rows, markers)
     output_path = paths.table_dir / "wbp_results_tabular.tex"
 
     lines = [
@@ -560,7 +618,7 @@ def main() -> None:
     print(f"paper root: {paths.paper_root}")
 
     if not args.figures_only and require(paths.nnunet_results, skip_missing):
-        tabular_path = write_latex_tabular(paths, collect_wbp_results(paths))
+        tabular_path = write_latex_tabular(paths, collect_wbp_results(paths), PAIRED_TESTS_CSV)
         print(f"wrote {tabular_path}")
         if require(PAIRED_TESTS_CSV, skip_missing):
             paired_tests_path = write_paired_sample_tests_latex(paths)
