@@ -26,7 +26,6 @@ from nnunetv2.training.loss.dice import MemoryEfficientSoftDiceLoss
 from nnunetv2.training.nnUNetTrainer.nnUNetTrainer import nnUNetTrainer
 from nnunetv2.training.loss.treewasserstein import WassersteinBasedLoss
 from nnunetv2.training.nnUNetTrainer.variants.data_augmentation.nnUNetTrainerNoMirroring import nnUNetTrainerNoMirroring
-from nnunetv2.training.nnUNetTrainer.variants.training_length.nnUNetTrainer_Xepochs_NoMirroring import nnUNetTrainer_2000epochs_NoMirroring, nnUNetTrainer_4000epochs_NoMirroring
 
 
 def _seed_from_environment():
@@ -129,21 +128,13 @@ class nnUNetTrainerBaselineLoss(nnUNetTrainerWassersteinLoss):
         return 1.0, 0.0
 
 
-
 class nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring(nnUNetTrainerWassersteinLoss, nnUNetTrainerNoMirroring):
     def initalise_edge_weights(self, edge_list, root):
         for i,j in enumerate([1, 0.1, 0.01, 0.001, 0.0001]):
             edge_list = assign_weight_to_level(edge_list, j, root=root, level=i)
         return edge_list
     
-class nnUNetTrainerWassersteinLossNoMirroring(nnUNetTrainerWassersteinLoss, nnUNetTrainerNoMirroring):
-    pass
-
-
 class nnUNetTrainerBaselineLossNoMirroring(nnUNetTrainerBaselineLoss, nnUNetTrainerNoMirroring):
-    pass
-
-
     def initalise_edge_weights(self, edge_list, root):
         scaling_parameter = 100
         n_level = 6

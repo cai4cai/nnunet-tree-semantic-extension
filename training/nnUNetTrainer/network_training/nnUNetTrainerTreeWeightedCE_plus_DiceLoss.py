@@ -18,10 +18,8 @@ import torch
 
 from nnunetv2.training.hierarchy.config import Reader
 from nnunetv2.training.hierarchy.utils.utils import json_to_edge_list, assign_weight_to_level, load_json
-from nnunetv2.training.loss.compound_losses import DC_and_CE_loss, DC_and_BCE_loss
 from nnunetv2.training.loss.deep_supervision import DeepSupervisionWrapper
-from nnunetv2.training.loss.dice import MemoryEfficientSoftDiceLoss
-from nnunetv2.training.loss.treesemantic import TreeWeightedCrossEntropyLoss, TreeWeighted_DC_and_CE_loss, TreeWeighted_CE_plus_Dice_loss
+from nnunetv2.training.loss.treesemantic import TreeWeighted_CE_plus_Dice_loss
 from nnunetv2.training.nnUNetTrainer.nnUNetTrainer import nnUNetTrainer
 from nnunetv2.training.nnUNetTrainer.variants.data_augmentation.nnUNetTrainerNoMirroring import nnUNetTrainerNoMirroring
 
@@ -86,6 +84,7 @@ class nnUNetTrainerTreeWeightedCE_plus_DiceLoss(nnUNetTrainer):
 
     def initialise_alpha_beta(self):
         return 0.5, 0.5
+
 
 class nnUNetTrainerTreeWeightedCE_plus_DiceLoss_6LevelHierarchy_NoMirroring(nnUNetTrainerTreeWeightedCE_plus_DiceLoss, nnUNetTrainerNoMirroring):
     def initalise_edge_weights(self, edge_list, root):

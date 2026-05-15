@@ -90,7 +90,6 @@ TEST_ORDER = ["MB42", "AOMIC", "IXI"]
 
 TRAINERS = {
     "nnUNetTrainerBaselineLossNoMirroring": r"$\loss_{seg}$",
-    "nnUNetTrainerGeneralizedWassersteinDiceLoss_5LevelHierarchy_NoMirroring": r"$\loss_{gwdl}$",
     "nnUNetTrainerTreeWeightedCE_plus_DiceLoss_6LevelHierarchy_NoMirroring": r"$\loss_{twce+seg}$",
     "nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring": r"$\loss_{wass+seg}$",
 }
@@ -111,7 +110,6 @@ PAIRED_TEST_METRICS = {
 
 TRAINER_ORDER = [
     "nnUNetTrainerBaselineLossNoMirroring",
-    "nnUNetTrainerGeneralizedWassersteinDiceLoss_5LevelHierarchy_NoMirroring",
     "nnUNetTrainerTreeWeightedCE_plus_DiceLoss_6LevelHierarchy_NoMirroring",
     "nnUNetTrainerWassersteinLoss_5LevelHierarchy_NoMirroring",
 ]
