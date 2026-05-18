@@ -57,6 +57,11 @@ The pretrained `Dataset3062_mindaomic_remap` model is published on Hugging Face:
 
 Clone or download that model repo and place the nested `nnUNet_results/` tree into your local `nnUNet_results` directory.
 
+The hierarchy visualisations referenced in the paper are available here:
+
+- WBP/Mindboggle label hierarchy: https://observablehq.com/@junwens-project/mindboggle-label-hierarchy
+- iHSI label hierarchy: https://observablehq.com/@junwens-project/ihsi-hierarchy
+
 Example:
 
 ```bash
